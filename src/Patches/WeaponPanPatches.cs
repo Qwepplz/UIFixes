@@ -153,13 +153,17 @@ public static class WeaponPanPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(WeaponModdingScreen), nameof(WeaponModdingScreen.ShouldLockCursor));
+            return AccessTools.DeclaredMethod(
+                typeof(ItemObserveScreen<WeaponModdingScreen.WeaponModdingScreenController, WeaponModdingScreen>),
+                nameof(WeaponModdingScreen.ShouldLockCursor));
         }
 
         [PatchPostfix]
-        public static void Postfix(ref ECursorResult __result)
+        public static void Postfix(
+            ItemObserveScreen<WeaponModdingScreen.WeaponModdingScreenController, WeaponModdingScreen> __instance,
+            ref ECursorResult __result)
         {
-            if (IsPanning)
+            if (IsPanning && Settings.WeaponPanDrag.Value && __instance.TryCast<WeaponModdingScreen>() != null)
             {
                 __result = ECursorResult.ShowCursor;
             }

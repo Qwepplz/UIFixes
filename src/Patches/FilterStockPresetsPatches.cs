@@ -43,8 +43,8 @@ public static class FilterStockPresetsPatches
             EViewListType viewListType,
             EWindowType windowType,
             string initialNodeId,
-            Action<NodeBaseView, string> onSelection,
-            Action<NodeBaseView, string> onConfirmedSelection,
+            Il2CppSystem.Action<NodeBaseView, string> onSelection,
+            Il2CppSystem.Action<NodeBaseView, string> onConfirmedSelection,
             ref Il2CppSystem.Threading.Tasks.Task __result)
         {
             if (InPatch)
@@ -95,7 +95,7 @@ public static class FilterStockPresetsPatches
         [PatchPostfix]
         public static void Postfix(BuildsCategoriesPanel __instance)
         {
-            if (Settings.AutoExpandCategories.Value)
+            if (!InPatch && Settings.AutoExpandCategories.Value)
             {
                 __instance.AutoExpandCategories();
             }

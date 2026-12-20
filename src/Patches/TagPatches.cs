@@ -8,6 +8,7 @@ using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
+using Newtonsoft.Json.Linq;
 using SPTushonka.Reflection.Il2Cpp;
 using SPTushonka.Reflection.Patching;
 using SPTushonka.Reflection.Utils;
@@ -185,9 +186,10 @@ public static class TagPatches
                 TagComponent tagComponent = new(item);
                 item.Components.Add(tagComponent);
 
-                var propDictionary = properties.JToken.ToObject<Il2CppSystem.Collections.Generic.Dictionary<string, UnparsedData>>();
-                if (propDictionary.TryGetValue("Tag", out UnparsedData tagProperty))
+                if (properties?.JToken?.TryCast<JObject>() is { } fields &&
+                    fields.TryGetValue("Tag", out var tag) && tag != null && tag.Type != JTokenType.Null)
                 {
+                    var tagProperty = new UnparsedData { JToken = tag };
                     tagProperty.ParseJsonTo(Il2CppInterop.Runtime.Il2CppType.Of<TagComponent>(), tagComponent);
                 }
             }

@@ -143,7 +143,8 @@ public static class QuickAccessPanelPatches
         [PatchPostfix]
         public static void Postfix(QuickSlotItemView __instance)
         {
-            if (__instance.IconScale == null)
+            var iconScale = __instance.IconScale;
+            if (iconScale == null || !iconScale.HasValue)
             {
                 return;
             }
@@ -152,12 +153,13 @@ public static class QuickAccessPanelPatches
             IntVec2 cellSize = __instance.Item.CalculateCellSize();
             if (cellSize.X == cellSize.Y)
             {
+                Vector2 scale = iconScale.Value;
                 Transform transform = __instance.MainImage.transform;
                 transform.localRotation = Quaternion.identity;
 
                 Vector3 size = __instance.MainImage.rectTransform.rect.size;
-                float xScale = __instance.IconScale.Value.x / Mathf.Abs(size.x);
-                float yScale = __instance.IconScale.Value.y / Mathf.Abs(size.y);
+                float xScale = scale.x / Mathf.Abs(size.x);
+                float yScale = scale.y / Mathf.Abs(size.y);
                 transform.localScale = Vector3.one * Mathf.Min(xScale, yScale);
             }
         }

@@ -9,6 +9,7 @@ using SPTushonka.Reflection.Il2Cpp;
 using SPTushonka.Reflection.Patching;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace UIFixes;
@@ -38,15 +39,17 @@ public static class FixFleaPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(CategoryView), nameof(CategoryView.PointerEnterHandler));
+            return AccessTools.DeclaredMethod(
+                typeof(NodeBaseView), nameof(NodeBaseView.PointerEnterHandler), [typeof(PointerEventData)]);
         }
 
         [PatchPostfix]
-        public static void Postfix(CategoryView __instance)
+        public static void Postfix(NodeBaseView __instance)
         {
-            if (!__instance._categoryOpen)
+            var category = __instance.TryCast<CategoryView>();
+            if (category != null && !category._categoryOpen)
             {
-                __instance._toggleImage.sprite = __instance._closeSprite;
+                category._toggleImage.sprite = category._closeSprite;
             }
         }
     }
