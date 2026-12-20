@@ -8,7 +8,7 @@ using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 
 namespace UIFixes;
 
@@ -112,14 +112,20 @@ public static class WishlistPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(ref List<AreaData> __result)
+        public static void Postfix(ref Il2CppSystem.Collections.Generic.List<AreaData> __result)
         {
             if (!InPatch || Settings.AutoWishlistUpgrades.Value != AutoWishlistBehavior.Visible)
             {
                 return;
             }
 
-            __result = [.. __result.Where(IsVisible)];
+            var visibleAreas = new Il2CppSystem.Collections.Generic.List<AreaData>();
+            foreach (var area in __result.Where(IsVisible))
+            {
+                visibleAreas.Add(area);
+            }
+
+            __result = visibleAreas;
         }
 
         // This logic copied from AreaWorldPanel.SetInfo(), which determines if the area icon is rendered in the hideout world

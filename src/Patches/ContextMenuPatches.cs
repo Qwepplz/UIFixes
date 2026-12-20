@@ -13,7 +13,7 @@ using EFT.UI.DragAndDrop;
 using EFT.UI.Insurance;
 using EFT.UI.Ragfair;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using TMPro;
 using UnityEngine;
 
@@ -29,7 +29,6 @@ public static class ContextMenuPatches
     {
         new ContextMenuNamesPatch().Enable();
         new PositionSubMenuPatch().Enable();
-        new PositionInsuranceSubMenuPatch().Enable();
 
         new DeclareSubInteractionsInventoryPatch().Enable();
         new CreateSubInteractionsInventoryPatch().Enable();
@@ -39,16 +38,13 @@ public static class ContextMenuPatches
 
         new SniffInteractionButtonCreationPatch().Enable();
         new ChangeInteractionButtonCreationPatch().Enable();
+        new CleanUpInteractionsPatch().Enable();
 
         new EnableInsureInnerItemsPatch().Enable();
 
         new DisableInsureOnUninsurable().Enable();
         new DisableLoadPresetOnBulletsPatch().Enable();
 
-        new EmptyModSlotMenuPatch().Enable();
-        new EmptyModSlotMenuRemovePatch().Enable();
-        new EmptySlotMenuPatch().Enable();
-        new EmptySlotMenuRemovePatch().Enable();
 
         new OpenWhileSearchingPatch().Enable();
 
@@ -68,7 +64,7 @@ public static class ContextMenuPatches
         // The way this detects the action is not great, the caption matching the enum string.
         // But it's all I have at this point without doing a lot more work.
         [PatchPostfix]
-        public static void Postfix(string caption, TextMeshProUGUI ____text)
+        public static void Postfix(ContextMenuButton __instance, string caption)
         {
             if (MultiSelect.Count < 1)
             {
@@ -134,7 +130,7 @@ public static class ContextMenuPatches
 
             if (count > 0)
             {
-                ____text.text += " (x" + count + ")";
+                __instance._text.text += " (x" + count + ")";
             }
         }
     }
@@ -148,9 +144,9 @@ public static class ContextMenuPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(BaseInventoryItemContextInteractions __instance, ref IEnumerable<EItemInfoButton> __result)
+        public static void Postfix(BaseInventoryItemContextInteractions __instance, ref Il2CppSystem.Collections.Generic.IEnumerable<EItemInfoButton> __result)
         {
-            __result = __result.Append(EItemInfoButton.Repair).Append(EItemInfoButton.Insure);
+            var submenuOptions = WithInventorySubmenus(__result);
 
             if (__instance.Item is CompoundItem container && container.Grids.Any())
             {
@@ -159,10 +155,34 @@ public static class ContextMenuPatches
                     .Where(i => i is CompoundItem innerContainer && innerContainer.Grids.Any());
                 if (innerContainers.Count() == 1)
                 {
-                    __result = __result.Append(EItemInfoButton.Open);
+                    submenuOptions.Add(EItemInfoButton.Open);
                 }
             }
+
+            __result = submenuOptions;
         }
+    }
+
+    private static Il2CppSystem.Collections.Generic.List<EItemInfoButton> WithInventorySubmenus(
+        Il2CppSystem.Collections.Generic.IEnumerable<EItemInfoButton> interactions)
+    {
+        var submenuOptions = new Il2CppSystem.Collections.Generic.List<EItemInfoButton>();
+        foreach (var interaction in interactions)
+        {
+            submenuOptions.Add(interaction);
+        }
+
+        if (!submenuOptions.Contains(EItemInfoButton.Repair))
+        {
+            submenuOptions.Add(EItemInfoButton.Repair);
+        }
+
+        if (!submenuOptions.Contains(EItemInfoButton.Insure))
+        {
+            submenuOptions.Add(EItemInfoButton.Insure);
+        }
+
+        return submenuOptions;
     }
 
     // Create the submenu options (inventory screen)
@@ -192,12 +212,14 @@ public static class ContextMenuPatches
                 // Because this is async, need to protect against a different subInteractions activating before loading is done
                 // This isn't thread-safe at all but now the race condition is a microsecond instead of hundreds of milliseconds.
                 LoadingInsuranceActions = true;
-                CurrentInsuranceInteractions.LoadAsync(() =>
+                var insuranceInteractions = CurrentInsuranceInteractions;
+                insuranceInteractions.LoadAsync(() =>
                 {
-                    if (LoadingInsuranceActions)
+                    if (LoadingInsuranceActions && ReferenceEquals(CurrentInsuranceInteractions, insuranceInteractions))
                     {
-                        subInteractionsWrapper.SetSubInteractions(CurrentInsuranceInteractions);
                         LoadingInsuranceActions = false;
+                        subInteractionsWrapper.SetSubInteractions(insuranceInteractions.Menu);
+                        PositionContextMenuFlyout(subInteractionsWrapper);
                     }
                 });
 
@@ -212,14 +234,14 @@ public static class ContextMenuPatches
                     new(MultiSelect.ItemContexts.Select(ic => ic.Item), __instance.ItemUiContext, playerRubles) :
                     new(__instance.Item, __instance.ItemUiContext, playerRubles);
 
-                subInteractionsWrapper.SetSubInteractions(CurrentRepairInteractions);
+                subInteractionsWrapper.SetSubInteractions(CurrentRepairInteractions.Menu);
 
                 return false;
             }
 
             if (Settings.OpenAllContextMenu.Value && parentInteraction == EItemInfoButton.Open)
             {
-                subInteractionsWrapper.SetSubInteractions(new OpenInteractions(__instance.ItemContext, __instance.ItemUiContext));
+                subInteractionsWrapper.SetSubInteractions(OpenInteractions.Create(__instance.ItemContext, __instance.ItemUiContext));
                 return false;
             }
 
@@ -232,20 +254,14 @@ public static class ContextMenuPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.PropertyGetter(
-                typeof(ContextInteractions<EItemInfoButton>),
-                nameof(ContextInteractions<>.SubInteractions));
+            return AccessTools.DeclaredPropertyGetter(
+                typeof(TradingPlayerContextInteractions), nameof(TradingPlayerContextInteractions.SubInteractions));
         }
 
         [PatchPostfix]
-        public static void Postfix(
-            ContextInteractions<EItemInfoButton> __instance,
-            ref IEnumerable<EItemInfoButton> __result)
+        public static void Postfix(ref Il2CppSystem.Collections.Generic.IEnumerable<EItemInfoButton> __result)
         {
-            if (__instance is TradingPlayerContextInteractions)
-            {
-                __result = __result.Append(EItemInfoButton.Repair).Append(EItemInfoButton.Insure);
-            }
+            __result = WithInventorySubmenus(__result);
         }
     }
 
@@ -272,7 +288,6 @@ public static class ContextMenuPatches
             {
                 int playerRubles = GetPlayerRubles(__instance.UIContext);
 
-                CurrentInsuranceInteractions = new(__instance.Item, __instance.UIContext, playerRubles);
                 CurrentInsuranceInteractions = MultiSelect.Active ?
                     new(MultiSelect.ItemContexts.Select(ic => ic.Item), __instance.UIContext, playerRubles) :
                     new(__instance.Item, __instance.UIContext, playerRubles);
@@ -280,12 +295,14 @@ public static class ContextMenuPatches
                 // Because this is async, need to protect against a different subInteractions activating before loading is done
                 // This isn't thread-safe at all but now the race condition is a microsecond instead of hundreds of milliseconds.
                 LoadingInsuranceActions = true;
-                CurrentInsuranceInteractions.LoadAsync(() =>
+                var insuranceInteractions = CurrentInsuranceInteractions;
+                insuranceInteractions.LoadAsync(() =>
                 {
-                    if (LoadingInsuranceActions)
+                    if (LoadingInsuranceActions && ReferenceEquals(CurrentInsuranceInteractions, insuranceInteractions))
                     {
-                        subInteractionsWrapper.SetSubInteractions(CurrentInsuranceInteractions);
                         LoadingInsuranceActions = false;
+                        subInteractionsWrapper.SetSubInteractions(insuranceInteractions.Menu);
+                        PositionContextMenuFlyout(subInteractionsWrapper);
                     }
                 });
 
@@ -297,7 +314,7 @@ public static class ContextMenuPatches
                 int playerRubles = GetPlayerRubles(__instance.UIContext);
 
                 CurrentRepairInteractions = new(__instance.Item, __instance.UIContext, playerRubles);
-                subInteractionsWrapper.SetSubInteractions(CurrentRepairInteractions);
+                subInteractionsWrapper.SetSubInteractions(CurrentRepairInteractions.Menu);
 
                 return false;
             }
@@ -363,8 +380,13 @@ public static class ContextMenuPatches
         }
 
         [PatchPostfix]
-        public static void Postfix()
+        public static void Postfix(SimpleContextMenu __instance)
         {
+            if (__instance != ItemUiContext.Instance?.ContextMenu)
+            {
+                return;
+            }
+
             CurrentInsuranceInteractions = null;
             CurrentRepairInteractions = null;
             CreatedButtonInteractionId = null;
@@ -388,11 +410,7 @@ public static class ContextMenuPatches
             }
 
             IEnumerable<Item> items = MultiSelect.Active ? MultiSelect.ItemContexts.Select(ic => ic.Item) : [__instance._item];
-            IEnumerable<InsuredItem> insuranceItemes = items.Select(InsuredItem.FindOrCreate);
-            IEnumerable<InsuredItem> insurableItems = insuranceItemes.SelectMany(__instance._insurance.GetItemChildren)
-                .Flatten(__instance._insurance.GetItemChildren)
-                .Concat(insuranceItemes)
-                .Where(i => __instance._insurance.ItemTypeAvailableForInsurance(i) && !__instance._insurance.InsuredItems.Contains(i));
+            var insurableItems = __instance._insurance.GetUninsuredItems(items);
 
             if (insurableItems.Any())
             {
@@ -453,87 +471,6 @@ public static class ContextMenuPatches
         }
     }
 
-    // Allow context menus on empty mod slots
-    public class EmptyModSlotMenuPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.DeclaredMethod(typeof(ModSlotView), nameof(ModSlotView.Show));
-        }
-
-        [PatchPostfix]
-        public static void Postfix(ModSlotView __instance, Slot slot, ItemContext parentItemContext, ItemUiContext itemUiContext)
-        {
-            if (!Settings.EnableSlotSearch.Value || slot.ContainedItem != null)
-            {
-                return;
-            }
-
-            EmptySlotMenuTrigger menuTrigger = __instance.GetOrAddComponent<EmptySlotMenuTrigger>();
-            menuTrigger.Init(slot, parentItemContext, itemUiContext);
-        }
-    }
-
-    // When the empty slot gets an item, remove the old empty-item menu trigger
-    public class EmptyModSlotMenuRemovePatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.DeclaredMethod(typeof(ModSlotView), nameof(ModSlotView.SetupItemView));
-        }
-
-        [PatchPostfix]
-        public static void Postfix(ModSlotView __instance)
-        {
-            EmptySlotMenuTrigger menuTrigger = __instance.GetComponent<EmptySlotMenuTrigger>();
-            if (menuTrigger != null)
-            {
-                UnityEngine.Object.Destroy(menuTrigger);
-            }
-        }
-    }
-
-    // Allow context menus on empty slots
-    public class EmptySlotMenuPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            // SetSlotGraphics is called with false both during setup and when an item is removed
-            return AccessTools.DeclaredMethod(typeof(SlotView), nameof(SlotView.SetSlotGraphics));
-        }
-
-        [PatchPostfix]
-        public static void Postfix(SlotView __instance, bool fullSlot, ItemUiContext ___ItemUiContext)
-        {
-            if (!Settings.EnableSlotSearch.Value || fullSlot)
-            {
-                return;
-            }
-
-            EmptySlotMenuTrigger menuTrigger = __instance.GetOrAddComponent<EmptySlotMenuTrigger>();
-            menuTrigger.Init(__instance.Slot, __instance.ParentItemContext, ___ItemUiContext);
-        }
-    }
-
-    // When the empty slot gets an item, remove the old empty-item menu trigger
-    public class EmptySlotMenuRemovePatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.DeclaredMethod(typeof(SlotView), nameof(SlotView.SetupItemView));
-        }
-
-        [PatchPostfix]
-        public static void Postfix(SlotView __instance)
-        {
-            EmptySlotMenuTrigger menuTrigger = __instance.GetComponent<EmptySlotMenuTrigger>();
-            if (menuTrigger != null)
-            {
-                UnityEngine.Object.Destroy(menuTrigger);
-            }
-        }
-    }
-
     // Fix submenus to prefer being on the right. BSG messed up the code that detects the edge case where it should be on the left, and always does it
     public class PositionSubMenuPatch : ModulePatch
     {
@@ -550,24 +487,6 @@ public static class ContextMenuPatches
         }
     }
 
-    // Insurance submenu is async, need to postfix the actual set call
-    public class PositionInsuranceSubMenuPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(
-                typeof(InteractionButtonsContainer),
-                nameof(InteractionButtonsContainer.SetSubInteractions)).MakeGenericMethod([typeof(InsuranceInteractions.EInsurers)]);
-        }
-
-        // Existing logic tries to place it on the right, moving to the left if necessary. They didn't do it correctly, so it always goes on the left.
-        [PatchPostfix]
-        public static void Postfix(SimpleContextMenuButton ____subMenuButton, SimpleContextMenu ____subMenu)
-        {
-            PositionContextMenuFlyout(____subMenuButton, ____subMenu);
-        }
-    }
-
     public class OpenWhileSearchingPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
@@ -579,9 +498,7 @@ public static class ContextMenuPatches
         public static bool Prefix(
             ItemUiContext __instance,
             ItemContext itemContext,
-            Vector2 position,
-            ItemController ____itemController,
-            Dictionary<EItemInfoButton, string> ____contextMenuCustomNames)
+            Vector2 position)
         {
             if (!Settings.ContextMenuWhileSearching.Value)
             {
@@ -589,10 +506,10 @@ public static class ContextMenuPatches
             }
 
             // Default impl would have skipped this. Do it anyway
-            if (____itemController.SearchController is IPlayerSearchController playerSearchController && playerSearchController.SearchOperations.Any())
+            if (__instance._itemController.SearchController is IPlayerSearchController playerSearchController && playerSearchController.SearchOperations.Any())
             {
                 var wrappedInstance = __instance.R();
-                wrappedInstance.ItemInfoInteractions = __instance.GetItemContextInteractions(itemContext, null);
+                wrappedInstance.ItemInfoInteractions = __instance.GetItemContextInteractions(itemContext);
 
                 // Yes, they really special case add-offer here
                 if (wrappedInstance.ItemInfoInteractions.AllInteractions.Contains(EItemInfoButton.AddOffer))
@@ -600,11 +517,11 @@ public static class ContextMenuPatches
                     RagFair ragFair = __instance.Session.RagFair;
                     if (ragFair != null && ragFair.Available)
                     {
-                        ____contextMenuCustomNames[EItemInfoButton.AddOffer] = string.Format("AddOfferButton{0}/{1}".Localized(null), ragFair.MyOffersCount, ragFair.MaxOffersCount);
+                        __instance._contextMenuCustomNames[EItemInfoButton.AddOffer] = string.Format("AddOfferButton{0}/{1}".Localized(null), ragFair.MyOffersCount, ragFair.MaxOffersCount);
                     }
                 }
 
-                __instance.ContextMenu.Show(position, wrappedInstance.ItemInfoInteractions, ____contextMenuCustomNames, itemContext.Item);
+                __instance.ContextMenu.Show(position, wrappedInstance.ItemInfoInteractions, __instance._contextMenuCustomNames, itemContext.Item);
                 return false;
             }
 
@@ -614,45 +531,35 @@ public static class ContextMenuPatches
 
     public class ModdingSelectableItemContextPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            var moddingContextOptions = ModdingContextInteractions._interactions as List<EItemInfoButton>;
-            moddingContextOptions.Add(EItemInfoButton.AddToWishlist);
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(ModdingSelectableItemContext),
+                nameof(ModdingSelectableItemContext.GetItemContextInteractions), [typeof(Il2CppSystem.Action)]);
 
-            return AccessTools.Method(typeof(ModdingSelectableItemContext), nameof(ModdingSelectableItemContext.GetItemContextInteractions));
-        }
-
-        [PatchPrefix]
-        public static bool Prefix(ModdingSelectableItemContext __instance, Action closeAction, ref ContextInteractions<EItemInfoButton> __result)
+        [PatchPostfix]
+        private static void Postfix(ModdingSelectableItemContext __instance, ContextInteractions<EItemInfoButton> __result)
         {
-            __result = new ExtraModdingItemInteractions(__instance, ItemUiContext.Instance, closeAction);
-            return false;
-        }
-
-        public class ExtraModdingItemInteractions(ModdingSelectableItemContext itemContext, ItemUiContext itemUiContext, Action closeAction)
-            : ModdingContextInteractions(itemContext, itemUiContext, closeAction)
-        {
-            public override IEnumerable<EItemInfoButton> SubInteractions
+            if (__result == null || __result.AllInteractions.Contains(EItemInfoButton.AddToWishlist))
             {
-                get
-                {
-                    return base.SubInteractions.Append(EItemInfoButton.AddToWishlist);
-                }
+                return;
             }
 
-            public override void CreateSubInteractions(EItemInfoButton parentInteraction, ISubInteractionsWrapper subInteractionsWrapper)
-            {
-                if (parentInteraction == EItemInfoButton.AddToWishlist)
-                {
-                    subInteractionsWrapper.SetSubInteractions(new WishlistContextInteractions(ItemContext, ItemUiContext));
-                }
-                else
-                {
-                    base.CreateSubInteractions(parentInteraction, subInteractionsWrapper);
-                }
+            var context = __result.UIContext;
+            var label = nameof(EItemInfoButton.AddToWishlist);
+            __result.AddDynamicInteraction("UIFixesModdingWishlist", label,
+                (Il2CppSystem.Action)new Action(() => ShowWishlist(context, __instance)), null, null, null);
+        }
 
-                PositionContextMenuFlyout(subInteractionsWrapper);
-            }
+        private static void ShowWishlist(ItemUiContext context, ModdingSelectableItemContext itemContext)
+        {
+            Vector2 position = Input.mousePosition;
+            context.WaitOneFrame((Il2CppSystem.Action)new Action(() =>
+            {
+                if (itemContext.Item != null && context.ContextMenu != null)
+                {
+                    var choices = new WishlistContextInteractions(itemContext, context);
+                    context.ContextMenu.Show(position, choices, choices.CustomNames, itemContext.Item);
+                }
+            }));
         }
     }
 
@@ -664,9 +571,9 @@ public static class ContextMenuPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(ContextMenuButton __instance, TextMeshProUGUI ____text)
+        public static void Postfix(ContextMenuButton __instance)
         {
-            __instance.R().UI.AddDisposable(Settings.ContextMenuFontSize.Bind(fontSize => ____text.fontSize = fontSize));
+            __instance.R().UI.AddDisposable((Il2CppSystem.Action)(Settings.ContextMenuFontSize.Bind(fontSize => __instance._text.fontSize = fontSize)));
         }
     }
 

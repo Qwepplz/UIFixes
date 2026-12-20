@@ -6,8 +6,9 @@ using Diz.Utils;
 using EFT.InventoryLogic;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
+using Grid = EFT.InventoryLogic.Grid;
 
 namespace UIFixes;
 
@@ -119,7 +120,7 @@ public static class ReorderGridsPatches
                 GridMaps.Add(compoundItem.TemplateId, map);
             }
 
-            compoundItem.Grids = [.. sortedPairs.Select(pair => pair.Key)];
+            compoundItem.Grids = sortedPairs.Select(pair => pair.Key).ToArray();
             __instance._presetGridViews = orderedGridViews;
 
             compoundItem.SetReordered(true);

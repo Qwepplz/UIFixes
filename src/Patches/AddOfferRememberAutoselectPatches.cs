@@ -2,7 +2,7 @@
 using EFT.UI;
 using EFT.UI.Ragfair;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 
 namespace UIFixes;
@@ -13,7 +13,6 @@ public static class AddOfferRememberAutoselectPatches
 
     public static void Enable()
     {
-        new RememberAutoselectPatch().Enable();
         new RestoreAutoselectPatch().Enable();
 
         Settings.RememberAutoselectSimilar.Subscribe(enabled =>
@@ -26,21 +25,12 @@ public static class AddOfferRememberAutoselectPatches
         });
     }
 
-    public class RememberAutoselectPatch : ModulePatch
+    private static void RememberAutoselect(bool value)
     {
-        protected override MethodBase GetTargetMethod()
+        if (Settings.RememberAutoselectSimilar.Value)
         {
-            return AccessTools.Method(typeof(AddOfferWindow), nameof(AddOfferWindow.AutoSelectSimilarChanged));
-        }
-
-        [PatchPostfix]
-        public static void Postfix(bool value)
-        {
-            if (Settings.RememberAutoselectSimilar.Value)
-            {
-                PlayerPrefs.SetInt(PlayerPrefKey, value ? 1 : 0);
-                PlayerPrefs.Save();
-            }
+            PlayerPrefs.SetInt(PlayerPrefKey, value ? 1 : 0);
+            PlayerPrefs.Save();
         }
     }
 
@@ -52,13 +42,18 @@ public static class AddOfferRememberAutoselectPatches
         }
 
         [PatchPrefix]
-        public static void Prefix(UpdatableToggle ____autoSelectSimilar)
+        public static void Prefix(AddOfferWindow __instance)
         {
             if (Settings.RememberAutoselectSimilar.Value && PlayerPrefs.HasKey(PlayerPrefKey))
             {
-                ____autoSelectSimilar.UpdateValue(PlayerPrefs.GetInt(PlayerPrefKey) == 1);
-                PlayerPrefs.Save();
+                __instance._autoSelectSimilar.UpdateValue(PlayerPrefs.GetInt(PlayerPrefKey) == 1);
             }
+        }
+
+        [PatchPostfix]
+        public static void Postfix(AddOfferWindow __instance)
+        {
+            __instance._autoSelectSimilar.onValueChanged.AddListener(RememberAutoselect);
         }
     }
 }

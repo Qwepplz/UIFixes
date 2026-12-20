@@ -1,12 +1,13 @@
-using System.Collections.Generic;
+using System;
 using System.Reflection;
-using System.Reflection.Emit;
 using Comfort.Common;
 using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using Il2CppInterop.Runtime;
+using Il2CppInterop.Runtime.Injection;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -16,22 +17,22 @@ public static class GridHighlightPatches
 {
     public static void Enable()
     {
+        ClassInjector.RegisterTypeInIl2Cpp<NoFitBorderLifetime>();
         new NoFitOutlinePatch().Enable();
-        new HideNoFitOutlinePatch().Enable();
-        new SilencePixelPerfectSpriteScalerPatch().Enable();
     }
 
     public class NoFitOutlinePatch : ModulePatch
     {
-        private static GameObject Template;
+        private static Image Template;
 
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(GridView), nameof(GridView.HighlightItemViewPosition));
+            return AccessTools.DeclaredMethod(typeof(GridView), nameof(GridView.HighlightItemViewPosition),
+                [typeof(DragItemContext), typeof(ItemContext), typeof(bool)]);
         }
 
         [PatchPostfix]
-        public static void PatchPostfix(GridView __instance, DragItemContext itemContext, bool preview, Color ___InvalidOperationColor)
+        public static void PatchPostfix(GridView __instance, DragItemContext itemContext, bool preview)
         {
             if (!Settings.NoFitBorder.Value || preview)
             {
@@ -39,7 +40,7 @@ public static class GridHighlightPatches
             }
 
             var border = __instance.transform.Find("NoFitBorder")?.gameObject;
-            if (!__instance._highlightPanel.IsActive() || __instance._highlightPanel.color != ___InvalidOperationColor)
+            if (!__instance._highlightPanel.IsActive() || __instance._highlightPanel.color != GridView.InvalidOperationColor)
             {
                 if (border != null)
                 {
@@ -60,15 +61,15 @@ public static class GridHighlightPatches
                     }
                 }
 
-                border = UnityEngine.Object.Instantiate(Template, __instance.transform);
-                border.name = "NoFitBorder";
-
-                // Remove pixel perfect scaler, not needed
-                var scaler = border.GetComponent<PixelPerfectSpriteScaler>();
-                if (scaler != null)
-                {
-                    UnityEngine.Object.Destroy(scaler);
-                }
+                border = new GameObject("NoFitBorder", [Il2CppType.Of<RectTransform>(), Il2CppType.Of<Image>()]);
+                border.transform.SetParent(__instance.transform, false);
+                var image = border.GetComponent<Image>();
+                image.sprite = Template.sprite;
+                image.type = Template.type;
+                image.pixelsPerUnitMultiplier = Template.pixelsPerUnitMultiplier;
+                image.raycastTarget = false;
+                image.color = Color.red;
+                border.AddComponent<NoFitBorderLifetime>().SetHighlight(__instance._highlightPanel);
             }
 
             IntVec2 xycellSizeStruct = itemContext.Item.CalculateRotatedSize(itemContext.ItemRotation);
@@ -88,7 +89,7 @@ public static class GridHighlightPatches
                 return;
             }
 
-            var borderRect = border.RectTransform();
+            var borderRect = border.GetComponent<RectTransform>();
             borderRect.localScale = Vector3.one;
             borderRect.pivot = new Vector2(0f, 1f);
             borderRect.anchorMin = new Vector2(0f, 1f);
@@ -98,11 +99,10 @@ public static class GridHighlightPatches
             borderRect.anchoredPosition = new Vector2(minX * 63, -minY * 63);
             borderRect.sizeDelta = new Vector2((maxX - minX) * 63, (maxY - minY) * 63);
 
-            border.GetComponent<Image>().color = Color.red;
-            border.gameObject.SetActive(true);
+            border.SetActive(true);
         }
 
-        private static GameObject FindTemplate()
+        private static Image FindTemplate()
         {
             // Do this once to find a border to copy
             var someItemView = Singleton<CommonUI>.Instance.GetComponentInChildren<ItemView>();
@@ -117,62 +117,25 @@ public static class GridHighlightPatches
                 return null;
             }
 
-            return border.gameObject;
+            return border.GetComponent<Image>();
         }
     }
 
-    public class HideNoFitOutlinePatch : ModulePatch
+    private sealed class NoFitBorderLifetime(IntPtr pointer) : MonoBehaviour(pointer)
     {
-        protected override MethodBase GetTargetMethod()
+        private Image _highlight;
+
+        public void SetHighlight(Image highlight)
         {
-            return AccessTools.Method(typeof(GridView), nameof(GridView.HideHighlightPanel));
+            _highlight = highlight;
         }
 
-        [PatchPostfix]
-        public static void Postfix(GridView __instance)
+        private void Update()
         {
-            var border = __instance.transform.Find("NoFitBorder");
-            if (border == null)
+            if (!Settings.NoFitBorder.Value || _highlight == null || !_highlight.IsActive() ||
+                _highlight.color != GridView.InvalidOperationColor)
             {
-                return;
-            }
-
-            border.gameObject.SetActive(false);
-        }
-    }
-
-    public class SilencePixelPerfectSpriteScalerPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(PixelPerfectSpriteScaler), nameof(PixelPerfectSpriteScaler.Awake));
-        }
-
-        [PatchTranspiler]
-        public static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions)
-        {
-            bool skipping = false;
-            foreach (var instruction in instructions)
-            {
-                // Stop skipping when it hits ret
-                if (skipping && instruction.opcode == OpCodes.Ret)
-                {
-                    skipping = false;
-                }
-
-                if (skipping)
-                {
-                    continue;
-                }
-
-                // Start skipping when it calls ldstr
-                if (instruction.opcode == OpCodes.Ldstr)
-                {
-                    skipping = true;
-                    continue;
-                }
-
-                yield return instruction;
+                gameObject.SetActive(false);
             }
         }
     }

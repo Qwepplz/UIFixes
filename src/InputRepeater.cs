@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace UIFixes;
 
-public class InputRepeater : MonoBehaviour
+public class InputRepeater(System.IntPtr pointer) : MonoBehaviour(pointer)
 {
     private EGameKey _gameKey;
     private Func<bool> _retry;

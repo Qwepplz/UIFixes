@@ -8,8 +8,9 @@ using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
-using SPT.Reflection.Patching;
-using SPT.Reflection.Utils;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
+using SPTushonka.Reflection.Utils;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -51,18 +52,38 @@ public static class TagPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(GridItemView), nameof(GridItemView.ResizeTag));
+            return AccessTools.Method(typeof(GridItemView), nameof(GridItemView.UpdateTag));
         }
 
         [PatchPostfix]
-        public static async void Postfix(GridItemView __instance, Task __result)
+        public static void Postfix(GridItemView __instance)
         {
-            await __result;
+            var item = __instance.Item;
+            if (item == null)
+            {
+                return;
+            }
 
-            // Rerun logic with preferred priority. Running again rather than prefix overwrite because this also fixes the existing race condition
+            __instance.WaitOneFrame((Il2CppSystem.Action)new Action(() =>
+            {
+                if (__instance != null && __instance.isActiveAndEnabled && __instance.Item == item)
+                {
+                    __instance.WaitForEndOfFrame((Il2CppSystem.Action)new Action(() => ApplyLayout(__instance, item)));
+                }
+            }));
+        }
+
+        private static void ApplyLayout(GridItemView __instance, Item item)
+        {
+            if (__instance == null || !__instance.isActiveAndEnabled || item == null || __instance.Item != item ||
+                !__instance._tagColor.gameObject.activeSelf || string.IsNullOrEmpty(__instance.TagName.text))
+            {
+                return;
+            }
+
             __instance.TagName.gameObject.SetActive(false);
             __instance.Caption.gameObject.SetActive(true);
-            await Task.Yield();
+            __instance.Caption.ForceMeshUpdate();
             RectTransform tagTransform = __instance._tagColor.rectTransform;
             float tagSpace = __instance.RectTransform.rect.width - __instance.Caption.renderedWidth - 2f;
             if (tagSpace < 40f)
@@ -100,33 +121,30 @@ public static class TagPatches
         }
 
         [PatchPostfix]
-        public static IEnumerable<EItemInfoButton> Postfix(IEnumerable<EItemInfoButton> values, Item __instance)
+        public static void Postfix(Item __instance, ref Il2CppSystem.Collections.Generic.IEnumerable<EItemInfoButton> __result)
         {
-            foreach (var value in values)
+            if (!IsTaggingEnabled(__instance) || __instance.GetItemComponent<TagComponent>() is not TagComponent tag)
             {
-                yield return value;
+                return;
             }
 
-            if (!IsTaggingEnabled(__instance))
+            var buttons = new Il2CppSystem.Collections.Generic.List<EItemInfoButton>();
+            foreach (var button in __result)
             {
-                yield break;
+                buttons.Add(button);
             }
 
-            // Ensure this item has a tag component
-            TagComponent tag = __instance.GetItemComponent<TagComponent>();
-            if (tag == null)
+            if (!buttons.Contains(EItemInfoButton.Tag))
             {
-                yield break;
+                buttons.Add(EItemInfoButton.Tag);
             }
 
-            yield return EItemInfoButton.Tag;
-
-            if (!string.IsNullOrEmpty(tag.Name))
+            if (!string.IsNullOrEmpty(tag.Name) && !buttons.Contains(EItemInfoButton.ResetTag))
             {
-                yield return EItemInfoButton.ResetTag;
+                buttons.Add(EItemInfoButton.ResetTag);
             }
 
-            yield break;
+            __result = buttons;
         }
 
     }
@@ -167,10 +185,10 @@ public static class TagPatches
                 TagComponent tagComponent = new(item);
                 item.Components.Add(tagComponent);
 
-                var propDictionary = properties.JToken.ToObject<Dictionary<string, UnparsedData>>();
+                var propDictionary = properties.JToken.ToObject<Il2CppSystem.Collections.Generic.Dictionary<string, UnparsedData>>();
                 if (propDictionary.TryGetValue("Tag", out UnparsedData tagProperty))
                 {
-                    tagProperty.ParseJsonTo(tagComponent.GetType(), tagComponent);
+                    tagProperty.ParseJsonTo(Il2CppInterop.Runtime.Il2CppType.Of<TagComponent>(), tagComponent);
                 }
             }
         }

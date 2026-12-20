@@ -2,7 +2,7 @@
 using EFT.InventoryLogic;
 using EFT.UI;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -16,10 +16,10 @@ public class GridWindowButtonsPatch : ModulePatch
     }
 
     [PatchPostfix]
-    public static void Postfix(GridWindow __instance, CompoundItem ____item)
+    public static void Postfix(GridWindow __instance)
     {
         var wrappedInstance = __instance.R();
-        if (Settings.AddContainerButtons.Value && ____item.TotalGridWidth > 3) // Greater than 3 cells wide
+        if (Settings.AddContainerButtons.Value && __instance._item.TotalGridWidth > 3) // Greater than 3 cells wide
         {
             Transform closeButton = __instance.transform.Find("Caption Panel/Close Button");
             Image sortBackground = __instance.transform.Find("Caption Panel/Sort Button")?.GetComponent<Image>();
@@ -27,13 +27,13 @@ public class GridWindowButtonsPatch : ModulePatch
             // Left button
             Button leftButton = CreateButton(closeButton, sortBackground.sprite, EItemAttributeId.RecoilBack);
             leftButton.onClick.AddListener(() => SnapLeft(__instance));
-            wrappedInstance.UI.AddDisposable(() => leftButton.onClick.RemoveAllListeners());
+            wrappedInstance.UI.AddDisposable((Il2CppSystem.Action)new System.Action(() => leftButton.onClick.RemoveAllListeners()));
 
             // Right button
             Button rightButton = CreateButton(closeButton, sortBackground.sprite, EItemAttributeId.RecoilBack);
             rightButton.transform.Find("X").Rotate(0f, 180f, 0f);
             rightButton.onClick.AddListener(() => SnapRight(__instance));
-            wrappedInstance.UI.AddDisposable(() => rightButton.onClick.RemoveAllListeners());
+            wrappedInstance.UI.AddDisposable((Il2CppSystem.Action)new System.Action(() => rightButton.onClick.RemoveAllListeners()));
 
             // Put close back on the end
             closeButton.SetAsLastSibling();
@@ -52,7 +52,7 @@ public class GridWindowButtonsPatch : ModulePatch
         background.sprite = backgroundSprite;
 
         Image icon = transform.Find("X").GetComponent<Image>();
-        icon.sprite = EFTHardSettings.Instance.StaticIcons.GetAttributeIcon(attributeIcon);
+        icon.sprite = EFTHardSettings.Instance.StaticIcons.GetAttributeIcon(Il2CppSystem.Enum.ToObject(Il2CppInterop.Runtime.Il2CppType.Of<EItemAttributeId>(), (int)attributeIcon).Cast<Il2CppSystem.Enum>());
         icon.overrideSprite = null;
         icon.SetNativeSize();
 
@@ -62,7 +62,7 @@ public class GridWindowButtonsPatch : ModulePatch
         return button;
     }
 
-    public class LeftRightKeybind : MonoBehaviour
+    public class LeftRightKeybind(System.IntPtr pointer) : MonoBehaviour(pointer)
     {
         private GridWindow _window;
 

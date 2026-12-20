@@ -1,48 +1,44 @@
 <Project>
   <PropertyGroup>
     <Version>6.0.5</Version>
-    <SPTPath>$(MSBuildThisFileDirectory)..\..\..\..\SPT\4.1</SPTPath>
-    <FikaPath>$(MSBuildThisFileDirectory)..\..\..\..\SPT\Fika</FikaPath>
-    <AssemblySearchPaths>
-      $(SPTPath)\EscapeFromTarkov_Data\Managed;
-      $(SPTPath)\BepInEx\plugins\spt;
-      $(SPTPath)\BepInEx\plugins\spt\ConfigurationManager;
-      $(FikaPath);
-      $(AssemblySearchPaths)
-    </AssemblySearchPaths>
+    <_UIFixesRoot>$(MSBuildThisFileDirectory)</_UIFixesRoot>
   </PropertyGroup>
 
   <Import Project="Shared.props.user" Condition="Exists('Shared.props.user')" />
 
-  <ItemGroup>
-    <DeployTarget Include="Default">
-      <Path>$(SPTPath)</Path>
-    </DeployTarget>
-    <DeployTarget Include="Release" Condition="'$(Configuration)'=='Release'">
-      <Path>$(MSBuildThisFileDirectory)dist</Path>
-    </DeployTarget>
-  </ItemGroup>
+  <Target Name="PackSinglePlayer">
+    <Error Condition="'$(SPTModType)' != 'Client' Or '$(Configuration)' != 'Release'"
+      Text="Run PackSinglePlayer for the client project in Release configuration." />
+    <Error Condition="'$(SPT50Bootstrap)' == 'true'"
+      Text="PackSinglePlayer requires the full client Release build." />
 
-  <Target Name="SPTClientDeploy" AfterTargets="PostBuildEvent" Condition="'$(SPTModType)'=='Client'">
-    <Exec
-      Command='
-        xcopy /F /Y "$(TargetPath)" "%(DeployTarget.Path)\BepInEx\plugins\"
+    <CallTarget Targets="Rebuild">
+      <Output TaskParameter="TargetOutputs" ItemName="_SinglePlayerClientOutput" />
+    </CallTarget>
+    <MSBuild Projects="$(_UIFixesRoot)UIFixes.Server\UIFixes.Server.csproj" Targets="Rebuild" Properties="Configuration=Release">
+      <Output TaskParameter="TargetOutputs" ItemName="_SinglePlayerServerOutput" />
+    </MSBuild>
 
-        if $(ConfigurationName) == Debug (
-          xcopy /F /Y "$(ProjectDir)$(OutDir)$(TargetName).pdb" "%(DeployTarget.Path)\BepInEx\plugins\"
-        )'
-    />
+    <PropertyGroup>
+      <_SinglePlayerDist>$(_UIFixesRoot)dist</_SinglePlayerDist>
+      <_SinglePlayerStage>$(_SinglePlayerDist)\stage-$([System.Guid]::NewGuid())</_SinglePlayerStage>
+    </PropertyGroup>
+
+    <Error Condition="'@(_SinglePlayerClientOutput->Count())' != '1' Or !Exists('@(_SinglePlayerClientOutput)')"
+      Text="The full client Release rebuild did not produce one assembly." />
+    <Error Condition="'@(_SinglePlayerServerOutput->Count())' != '1' Or !Exists('@(_SinglePlayerServerOutput)')"
+      Text="The server Release rebuild did not produce one assembly." />
+
+    <Copy SourceFiles="@(_SinglePlayerClientOutput)" DestinationFolder="$(_SinglePlayerStage)\BepInEx\plugins" />
+    <Copy SourceFiles="@(_SinglePlayerServerOutput)"
+      DestinationFolder="$(_SinglePlayerStage)\SPT_Runtime\user\mods\%(_SinglePlayerServerOutput.Filename)" />
+    <ZipDirectory SourceDirectory="$(_SinglePlayerStage)"
+      DestinationFile="$(_SinglePlayerDist)\$(TargetName.Replace('.', '-'))-$(Version).zip" Overwrite="true" />
+    <RemoveDir Directories="$(_SinglePlayerStage)" />
+    <OnError ExecuteTargets="_CleanSinglePlayerStage" />
   </Target>
 
-  <Target Name="SPTServerDeploy" AfterTargets="PostBuildEvent" Condition="'$(SPTModType)'=='Server'">
-    <Exec
-      Command='
-        xcopy /F /Y "$(TargetPath)" "%(DeployTarget.Path)\SPT_Runtime\user\mods\$(TargetName)\"
-
-        if $(ConfigurationName) == Debug (
-          xcopy /F /Y "$(ProjectDir)$(OutDir)$(TargetName).pdb" "%(DeployTarget.Path)\SPT_Runtime\user\mods\$(TargetName)\"
-        )'
-    />
+  <Target Name="_CleanSinglePlayerStage" Condition="'$(_SinglePlayerStage)' != ''">
+    <RemoveDir Directories="$(_SinglePlayerStage)" />
   </Target>
-
 </Project>

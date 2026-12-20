@@ -9,7 +9,7 @@ using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.Builds;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 
 namespace UIFixes;
 
@@ -38,8 +38,8 @@ public static class WeaponPresetConfirmPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            Type type = typeof(EditBuildScreen).GetNestedTypes().Single(x => x.GetMethod("CloseScreenInterruption") != null); // EditBuildScreen.GClass3591
-            return AccessTools.Method(type, "CloseScreenInterruption");
+            return AccessTools.DeclaredMethod(typeof(EditBuildScreen.EditBuildScreenController),
+                nameof(EditBuildScreen.EditBuildScreenController.CloseScreenInterruption), [typeof(bool)]);
         }
 
         [PatchPrefix]
@@ -57,7 +57,7 @@ public static class WeaponPresetConfirmPatches
         }
 
         [PatchPrefix]
-        public static bool Prefix(ref Task<bool> __result)
+        public static bool Prefix(ref Il2CppSystem.Threading.Tasks.Task<bool> __result)
         {
             if (MoveForward && Settings.ShowPresetConfirmations.Value == WeaponPresetConfirmationOption.Always)
             {
@@ -69,7 +69,7 @@ public static class WeaponPresetConfirmPatches
                 return true;
             }
 
-            __result = Task.FromResult(true);
+            __result = Il2CppSystem.Threading.Tasks.Task.FromResult(true);
             return false;
         }
     }
@@ -128,9 +128,9 @@ public static class WeaponPresetConfirmPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(BindableState<bool> ____itemChanged)
+        public static void Postfix(EditBuildScreen __instance)
         {
-            ____itemChanged.Value = false;
+            __instance._itemChanged.Value = false;
         }
     }
 }

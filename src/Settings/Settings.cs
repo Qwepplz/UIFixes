@@ -1,8 +1,9 @@
 ﻿using System.Collections.Generic;
 using System.Linq;
-using BepInEx.Bootstrap;
 using BepInEx.Configuration;
+using BepInEx.Unity.IL2CPP;
 using UnityEngine;
+using KeyboardShortcut = BepInEx.Unity.IL2CPP.Configuration.KeyboardShortcut;
 
 namespace UIFixes;
 
@@ -198,7 +199,7 @@ internal partial class Settings
     {
         var configEntries = AllConfigs;
 
-        ConfigManager = Chainloader.PluginInfos["com.bepis.bepinex.configurationmanager"].Instance as ConfigurationManager.ConfigurationManager;
+        ConfigManager = IL2CPPChainloader.Instance.Plugins["com.bepis.bepinex.configurationmanager"].Instance as ConfigurationManager.ConfigurationManager;
 
         // Interface
         configEntries.Add(KeepMessagesOpen = config.Bind(
@@ -442,7 +443,7 @@ internal partial class Settings
             "Variable Scope Fix (requires restart)",
             true,
             new ConfigDescription(
-                "Fix for variable scope bug that spams errors and eventually bricks your raid. Only enabled when Fika is NOT present, since Fika has the same fix.",
+                "Fix for variable scope bug that spams errors and eventually bricks your raid.",
                 null,
                 new ConfigurationManagerAttributes { IsAdvanced = true })));
 
@@ -1477,12 +1478,7 @@ internal partial class Settings
         AlwaysSwapMags.DependOn(SwapMags, false);
         SwapImpossibleContainers.DependOn(SwapItems, false);
 
-        ReorderGrids.Require(!Plugin.FikaPresent(), "Incompatible with Fika");
         PrioritizeSmallerGrids.DependOn(ReorderGrids, false);
-
-        ModifyEquippedPlates.Require(!Plugin.FikaPresent(), "Incompatible with Fika");
-
-        ShowGroupInvitePanel.Force(Plugin.PITFireteamPresent(), "PIT Fireteam is present");
     }
 
     private static void RecalcOrder(List<ConfigEntryBase> configEntries)

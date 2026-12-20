@@ -24,7 +24,8 @@ public class KeepQuickBindsPatch : AbstractPatch
 
     protected override MethodBase GetTargetMethod()
     {
-        return AccessTools.Method(typeof(InRaidHelper), nameof(InRaidHelper.DeleteInventory));
+        return AccessTools.DeclaredMethod(
+            typeof(InRaidHelper), nameof(InRaidHelper.DeleteInventory), [typeof(PmcData), typeof(MongoId)]);
     }
 
     [PatchPrefix]
@@ -49,6 +50,7 @@ public class KeepQuickBindsPatch : AbstractPatch
                 if (pmcData.Inventory.Items.Any(item => item.Id == id))
                 {
                     pmcData.Inventory.FastPanel[index] = id;
+                    restored = true;
                 }
             }
 

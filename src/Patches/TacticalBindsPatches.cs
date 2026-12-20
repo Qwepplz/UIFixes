@@ -7,7 +7,8 @@ using EFT.InputSystem;
 using EFT.InventoryLogic;
 using EFT.Settings;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 
 namespace UIFixes;
@@ -83,7 +84,7 @@ public static class TacticalBindsPatches
             if (lightComponent != null)
             {
                 ToggleLight(__instance, boundItem, lightComponent);
-                callback(null);
+                callback?.Invoke(null);
                 return false;
             }
 
@@ -98,7 +99,7 @@ public static class TacticalBindsPatches
                         nightVisionComponent.Togglable.Set(!nightVisionComponent.Togglable.On, true, false));
                 }
 
-                callback(null);
+                callback?.Invoke(null);
                 return false;
             }
 
@@ -128,7 +129,7 @@ public static class TacticalBindsPatches
                 player.HandsController is Player.FirearmController firearmController &&
                 firearmController.Item == weapon)
             {
-                firearmController.SetLightsState([lightState], false);
+                firearmController.SetLightsState(new[] { lightState }, false);
             }
 
             if (rootItem is Headwear helmet &&
@@ -145,19 +146,19 @@ public static class TacticalBindsPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(MainMenuShowOperation), nameof(MainMenuShowOperation.Init));
+            return AccessTools.Method(typeof(MainMenuShowOperation), nameof(MainMenuShowOperation.Execute));
         }
 
         [PatchPostfix]
-        public static async void Postfix(MainMenuShowOperation __instance, Task __result)
+        public static async void Postfix(Il2CppSystem.Threading.Tasks.Task<MainMenuShowOperation> __result)
         {
-            await __result;
+            var menu = await __result.AsManaged();
 
             for (EBoundItem index = EBoundItem.Item4; index <= EBoundItem.Item10; index++)
             {
-                if (__instance.InventoryController.Inventory.FastAccess.BoundItems.ContainsKey(index))
+                if (menu.InventoryController.Inventory.FastAccess.BoundItems.ContainsKey(index))
                 {
-                    UpdateQuickbindType(__instance.InventoryController.Inventory.FastAccess.BoundItems[index], index);
+                    UpdateQuickbindType(menu.InventoryController.Inventory.FastAccess.BoundItems[index], index);
                 }
             }
 

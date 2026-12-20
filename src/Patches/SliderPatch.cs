@@ -1,7 +1,9 @@
+using System;
 using System.Reflection;
 using EFT.UI;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using Il2CppInterop.Runtime.Injection;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -11,6 +13,7 @@ public static class SliderPatches
 {
     public static void Enable()
     {
+        ClassInjector.RegisterTypeInIl2Cpp<SliderMouseListener>();
         new IntSliderPatch().Enable();
         new StepSliderPatch().Enable();
     }
@@ -20,13 +23,13 @@ public static class SliderPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(IntSlider), nameof(IntSlider.Awake));
+            return AccessTools.DeclaredMethod(typeof(IntSlider), nameof(IntSlider.Awake), Type.EmptyTypes);
         }
 
         [PatchPostfix]
         public static void Postfix(IntSlider __instance)
         {
-            __instance._slider.GetOrAddComponent<SliderMouseListener>().Init(__instance._slider);
+            AttachListener(__instance._slider);
         }
     }
 
@@ -35,17 +38,28 @@ public static class SliderPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(StepSlider), nameof(StepSlider.Awake));
+            return AccessTools.DeclaredMethod(typeof(StepSlider), nameof(StepSlider.Awake), Type.EmptyTypes);
         }
 
         [PatchPostfix]
         public static void Postfix(StepSlider __instance)
         {
-            __instance._slider.GetOrAddComponent<SliderMouseListener>().Init(__instance._slider);
+            AttachListener(__instance._slider);
         }
     }
 
-    public class SliderMouseListener : MonoBehaviour
+    private static void AttachListener(Slider slider)
+    {
+        var listener = slider.GetComponent<SliderMouseListener>();
+        if (listener == null)
+        {
+            listener = slider.gameObject.AddComponent<SliderMouseListener>();
+        }
+
+        listener.Init(slider);
+    }
+
+    public class SliderMouseListener(IntPtr pointer) : MonoBehaviour(pointer)
     {
         private Slider _slider;
 

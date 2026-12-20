@@ -6,7 +6,8 @@ using EFT.Communications;
 using EFT.InventoryLogic;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
 
 namespace UIFixes;
 
@@ -27,14 +28,14 @@ public static class SortPatches
         // Normally this method just calls SortAsync and eats the exceptions
         // This reimplements SortAsync, calling stack before ItemManipulator.Sort()
         [PatchPrefix]
-        public static bool Prefix(GridSortPanel __instance, CompoundItem ____item, InventoryController ____controller)
+        public static bool Prefix(GridSortPanel __instance)
         {
             if (!Settings.StackBeforeSort.Value)
             {
                 return true;
             }
 
-            Sort(__instance, ____item, ____controller).HandleExceptions();
+            Sort(__instance, __instance._item, __instance._controller).ToIl2Cpp().HandleExceptions();
             return false;
         }
 

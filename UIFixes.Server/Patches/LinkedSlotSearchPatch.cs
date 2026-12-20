@@ -33,8 +33,9 @@ public class LinkedSlotSearchPatch : AbstractPatch
 
     protected override MethodBase GetTargetMethod()
     {
-        GetCategoryListMethod = AccessTools.Method(typeof(RagfairHelper), "GetCategoryList");
-        return AccessTools.Method(typeof(RagfairHelper), nameof(RagfairHelper.FilterCategories));
+        GetCategoryListMethod = AccessTools.DeclaredMethod(typeof(RagfairHelper), "GetCategoryList", [typeof(MongoId)]);
+        return AccessTools.DeclaredMethod(
+            typeof(RagfairHelper), nameof(RagfairHelper.FilterCategories), [typeof(MongoId), typeof(SearchRequestData)]);
     }
 
     [PatchPrefix]
@@ -69,7 +70,7 @@ public class LinkedSlotSearchPatch : AbstractPatch
         if (request.HandbookId.HasValue && !request.HandbookId.Value.IsEmpty)
         {
             var handbook = GetCategoryListMethod.Invoke(__instance, [request.HandbookId.Value]) as List<MongoId>;
-            __result = (__result?.Count > 0 ? __result.IntersectWith(handbook) : handbook).ToList();
+            __result = __result.Intersect(handbook).ToList();
         }
 
         return false;

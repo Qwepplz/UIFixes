@@ -1,4 +1,6 @@
 ﻿using EFT.InputSystem;
+using Il2CppInterop.Runtime.Injection;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
 namespace UIFixes;
 
@@ -9,8 +11,16 @@ public enum ToggleHoldState
     Holding = 15
 }
 
-public class ToggleHoldIdleState(InputKeyCombination keyCombination) : InputKeyCombination.KeyCombinationState(keyCombination)
+public sealed class ToggleHoldIdleState : InputKeyCombination.KeyCombinationState
 {
+    public ToggleHoldIdleState(System.IntPtr pointer) : base(pointer) { }
+
+    public ToggleHoldIdleState(InputKeyCombination keyCombination) : base(ClassInjector.DerivedConstructorPointer<ToggleHoldIdleState>())
+    {
+        ClassInjector.DerivedConstructorBody(this);
+        KeyCombination = keyCombination;
+    }
+
     public override ECommand GetCommand(float deltaTime)
     {
         if (!CanProcess())
@@ -23,14 +33,22 @@ public class ToggleHoldIdleState(InputKeyCombination keyCombination) : InputKeyC
         return GetCommandInternal();
     }
 
-    protected bool CanProcess()
+    private bool CanProcess()
     {
         return GetKeysStatus(out EKeyPress ekeyPress) && (ekeyPress == EKeyPress.Down);
     }
 }
 
-public class ToggleHoldClickOrHoldState(InputKeyCombination keyCombination) : InputKeyCombination.KeyCombinationState(keyCombination)
+public sealed class ToggleHoldClickOrHoldState : InputKeyCombination.KeyCombinationState
 {
+    public ToggleHoldClickOrHoldState(System.IntPtr pointer) : base(pointer) { }
+
+    public ToggleHoldClickOrHoldState(InputKeyCombination keyCombination) : base(ClassInjector.DerivedConstructorPointer<ToggleHoldClickOrHoldState>())
+    {
+        ClassInjector.DerivedConstructorBody(this);
+        KeyCombination = keyCombination;
+    }
+
     public override void Enter()
     {
         _timer = KeyCombination.DoubleClickTimeout;
@@ -66,8 +84,16 @@ public class ToggleHoldClickOrHoldState(InputKeyCombination keyCombination) : In
     private float _timer;
 }
 
-public class ToggleHoldHoldState(InputKeyCombination keyCombination) : InputKeyCombination.KeyCombinationState(keyCombination)
+public sealed class ToggleHoldHoldState : InputKeyCombination.KeyCombinationState
 {
+    public ToggleHoldHoldState(System.IntPtr pointer) : base(pointer) { }
+
+    public ToggleHoldHoldState(InputKeyCombination keyCombination) : base(ClassInjector.DerivedConstructorPointer<ToggleHoldHoldState>())
+    {
+        ClassInjector.DerivedConstructorBody(this);
+        KeyCombination = keyCombination;
+    }
+
     public override ECommand GetCommand(float deltaTime)
     {
         if (GetKeysStatus(out EKeyPress ekeyPress) && ekeyPress == EKeyPress.Hold)
@@ -79,12 +105,48 @@ public class ToggleHoldHoldState(InputKeyCombination keyCombination) : InputKeyC
         UnhandleKeys(null);
         KeyCombination.ChangeState((InputKeyCombination.EKeyState)ToggleHoldState.Idle);
 
-        return KeyCombination is ToggleInputKeyCombination toggleKeyCombination ? toggleKeyCombination._disableCommand : KeyCombination.ecommand_0;
+        return KeyCombination is ToggleInputKeyCombination toggleKeyCombination ? toggleKeyCombination._disableCommand : KeyCombination._defaultCommand;
     }
 }
 
 public static class ToggleHold
 {
+    internal static void RegisterStates()
+    {
+        RegisterState<ToggleHoldIdleState>();
+        RegisterState<ToggleHoldClickOrHoldState>();
+        RegisterState<ToggleHoldHoldState>();
+    }
+
+    private static void RegisterState<T>() where T : InputKeyCombination.KeyCombinationState
+    {
+        if (!ClassInjector.IsTypeRegisteredInIl2Cpp<T>())
+        {
+            ClassInjector.RegisterTypeInIl2Cpp<T>();
+        }
+    }
+
+    internal static void EnsureStates(InputKeyCombination combination)
+    {
+        var states = combination.States;
+        int length = (int)ToggleHoldState.Holding + 1;
+        if (states.Length >= length && states[(int)ToggleHoldState.Idle] is ToggleHoldIdleState)
+        {
+            return;
+        }
+
+        var expanded = new Il2CppReferenceArray<InputKeyCombination.KeyCombinationState>(System.Math.Max(states.Length, length));
+        for (int i = 0; i < states.Length; i++)
+        {
+            expanded[i] = states[i];
+        }
+
+        expanded[(int)ToggleHoldState.Idle] = new ToggleHoldIdleState(combination);
+        expanded[(int)ToggleHoldState.ClickOrHold] = new ToggleHoldClickOrHoldState(combination);
+        expanded[(int)ToggleHoldState.Holding] = new ToggleHoldHoldState(combination);
+        combination.States = expanded;
+    }
+
     public static bool IsEnabled(EGameKey gameKey)
     {
         return gameKey switch

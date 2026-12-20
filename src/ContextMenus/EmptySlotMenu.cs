@@ -1,75 +1,52 @@
-﻿using System;
-using System.Collections.Generic;
-using Comfort.Common;
+using System;
 using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.Ragfair;
+using UnityEngine;
 
 namespace UIFixes;
 
-public class EmptySlotMenu(Slot slot, ItemContext itemContext, ItemUiContext itemUiContext, Action closeAction) : BaseItemContextInteractions(itemContext, itemUiContext, closeAction)
+internal static class EmptySlotMenu
 {
-    private static readonly List<EItemInfoButton> Actions = [EItemInfoButton.LinkedSearch];
+    private const string InteractionKey = nameof(EItemInfoButton.LinkedSearch);
 
-    private static readonly List<EItemUiContextType> AllowedContextTypes = [
-        EItemUiContextType.TraderScreen,
-        EItemUiContextType.InventoryScreen,
-        EItemUiContextType.RagfairScreen,
-        EItemUiContextType.Hideout,
-        EItemUiContextType.TransferItemsScreen];
-
-    private readonly Slot _slot = slot;
-
-    public override IEnumerable<EItemInfoButton> AvailableInteractions => Actions;
-
-    public override void ExecuteInteractionInternal(EItemInfoButton interaction)
+    private static bool IsAvailable(Slot slot, ItemUiContext uiContext)
     {
-        switch (interaction)
+        return Settings.EnableSlotSearch.Value && slot != null && slot.ContainedItem == null &&
+            uiContext != null && !Plugin.InRaid() &&
+            uiContext.ContextType is EItemUiContextType.TraderScreen or EItemUiContextType.InventoryScreen
+                or EItemUiContextType.RagfairScreen or EItemUiContextType.Hideout or EItemUiContextType.TransferItemsScreen &&
+            uiContext.Session?.RagFair != null;
+    }
+
+    public static void Show(Slot slot, ItemUiContext uiContext, Vector2 position)
+    {
+        if (!IsAvailable(slot, uiContext))
         {
-            case EItemInfoButton.LinkedSearch:
-                Search(new(EFilterType.LinkedSearch, _slot.ParentItem.TemplateId + ":" + _slot.ID, true));
-                break;
-            default:
-                break;
+            return;
         }
+
+        var ragfair = uiContext.Session.RagFair;
+        var interactions = new ContextInteractions<EItemInfoButton>(uiContext);
+        Il2CppSystem.Action search = (Il2CppSystem.Action)new Action(() =>
+        {
+            uiContext.ContextMenu.Close();
+            Search(slot, uiContext);
+        });
+        interactions.AddDynamicInteraction(InteractionKey, InteractionKey, search, null, null,
+            ragfair.Disabled ? ragfair.GetFormattedStatusDescription() : null);
+        uiContext.ContextMenu.Show(position, interactions, uiContext._contextMenuCustomNames, slot.ParentItem);
     }
 
-    // Base IsActive pukes on mannequin slots, reimpliment it here for linked slots without troublesome parts
-    public override bool IsActive(EItemInfoButton button)
+    public static bool Search(Slot slot, ItemUiContext uiContext)
     {
-        return button switch
+        if (!IsAvailable(slot, uiContext) || uiContext.Session.RagFair.Disabled)
         {
-            EItemInfoButton.LinkedSearch => !Plugin.InRaid() && AllowedContextTypes.Contains(ItemUiContext.ContextType),
-            _ => false,
-        };
-    }
-
-    // Base IsInteractive pukes on mannequin slots, reimpliment it here for linked slots without troublesome parts
-    public override IResult IsInteractive(EItemInfoButton button)
-    {
-        var ragfair = ItemUiContext.Session.RagFair;
-        switch (button)
-        {
-            case EItemInfoButton.LinkedSearch:
-                if (ragfair == null)
-                {
-                    return new FailedResult("You can't use flea market right now", 0);
-                }
-
-                if (ragfair.Disabled)
-                {
-                    return new FailedResult(ragfair.GetFormattedStatusDescription(), 0);
-                }
-
-                return SuccessfulResult.New;
-            default:
-                return new FailedResult("Unsupported button");
+            return false;
         }
+
+        var searchId = slot.ParentItem.TemplateId + ":" + slot.ID;
+        uiContext.ExternalRagfairSearch(new RagfairSearch(EFilterType.LinkedSearch, searchId, true));
+        return true;
     }
-
-    // Base subscriptions to items redraws, but no item means not necessary (and pukes on mannequins)
-    public override Action SubscribeOnRedraw() => NoOp;
-    public override Action SubscribeOnClose() => NoOp;
-
-    private static void NoOp() { }
 }

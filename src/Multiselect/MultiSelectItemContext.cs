@@ -1,58 +1,75 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
 using EFT.InventoryLogic;
+using HarmonyLib;
+using SPTushonka.Reflection.Patching;
 
 namespace UIFixes;
 
-public class MultiSelectItemContext : DragItemContext
+internal static class MultiSelectItemContext
 {
-    public MultiSelectItemContext(ItemContext itemContext, ItemRotation rotation) : base(itemContext, rotation)
+    private static readonly Dictionary<IntPtr, Action> ParentDisposals = [];
+
+    public static DragItemContext Create(ItemContext source, ItemRotation rotation)
     {
-        // Adjust event handlers
-        if (Source != null)
+        var context = new DragItemContext(source, rotation);
+        if (context.Source != null)
         {
-            // Listen for underlying context being disposed, it might mean the item is gone (merged, destroyed, etc)
-            Source.OnDisposed += OnParentDispose;
-            // This serves no purpose and causes stack overflows
-            Source.OnCloseDependentWindow -= CloseDependentWindows;
+            void OnParentDispose()
+            {
+                var currentAddress = context.Item.CurrentAddress;
+                if (currentAddress == null || currentAddress.Container.ParentItem is Magazine and not CylinderMagazine)
+                {
+                    MultiSelect.Deselect(context);
+                }
+            }
+
+            ParentDisposals.Add(context.Pointer, OnParentDispose);
+            context.Source.OnDisposed += OnParentDispose;
+            context.Source.OnCloseDependentWindow -= context.CloseDependentWindows;
         }
+
+        return context;
     }
 
-    public MultiSelectItemContext Refresh()
+    public static DragItemContext Refresh(this DragItemContext context)
     {
-        return Item == Source.Item ? new MultiSelectItemContext(Source, ItemRotation) : null;
+        var source = context.Source;
+        return source != null && context.Item == source.Item ? Create(source, context.ItemRotation) : null;
     }
 
-    public void UpdateDragContext(DragItemContext itemContext)
+    public static void UpdateDragContext(this DragItemContext context, DragItemContext current)
     {
-        SetPosition(itemContext.CursorPosition, itemContext.ItemPosition);
-        ItemRotation = itemContext.ItemRotation;
+        context.SetPosition(current.CursorPosition, current.ItemPosition);
+        context.ItemRotation = current.ItemRotation;
     }
 
-    public override void Dispose()
+    public static void DisposeSelection(this DragItemContext context)
     {
-        base.Dispose();
-        if (Source != null)
+        if (ParentDisposals.Remove(context.Pointer, out var onParentDispose) && context.Source != null)
         {
-            Source.OnDisposed -= OnParentDispose;
+            context.Source.OnDisposed -= onParentDispose;
         }
+
+        context.Dispose();
     }
 
-    private void OnParentDispose()
+    internal class CanQuickMovePatch : ModulePatch
     {
-        if (Item.CurrentAddress == null ||
-            (Item.CurrentAddress.Container.ParentItem is Magazine &&
-            Item.CurrentAddress.Container.ParentItem is not CylinderMagazine))
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(ItemContext), nameof(ItemContext.CanQuickMoveTo), [typeof(ETargetContainer)]);
+
+        [PatchPrefix]
+        private static bool Prefix(ItemContext __instance, ETargetContainer targetContainer, ref bool __result)
         {
-            // This item was entirely merged away, or went into a magazine
-            MultiSelect.Deselect(this);
-        }
-    }
+            if (!ParentDisposals.ContainsKey(__instance.Pointer) || __instance.Source == null)
+            {
+                return true;
+            }
 
-    // used by ItemUiContext.QuickFindAppropriatePlace, the one that picks a container, i.e. ctrl-click
-    // DragItemContext (drag) defaults to None, but we want what the underlying item allows
-    public override bool CanQuickMoveTo(ETargetContainer targetContainer)
-    {
-        return Source != null
-            ? Source.CanQuickMoveTo(targetContainer)
-            : base.CanQuickMoveTo(targetContainer);
+            __result = __instance.Source.CanQuickMoveTo(targetContainer);
+            return false;
+        }
     }
 }

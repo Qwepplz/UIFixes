@@ -2,12 +2,14 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Threading.Tasks;
+using Il2CppSystem.Threading.Tasks;
 using Comfort.Common;
+using EFT;
+using EFT.HealthSystem;
 using EFT.InventoryLogic;
 using EFT.UI;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 
 namespace UIFixes;
 
@@ -30,11 +32,9 @@ public static class UnloadAmmoPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(ref IEnumerable<EItemInfoButton> __result)
+        public static void Postfix(ref Il2CppSystem.Collections.Generic.IEnumerable<EItemInfoButton> __result)
         {
-            var list = __result.ToList();
-            list.Insert(list.IndexOf(EItemInfoButton.Repair), EItemInfoButton.UnloadAmmo);
-            __result = list;
+            __result = WithUnloadAction(__result, EItemInfoButton.Repair);
         }
     }
 
@@ -47,12 +47,28 @@ public static class UnloadAmmoPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(ref IEnumerable<EItemInfoButton> __result)
+        public static void Postfix(ref Il2CppSystem.Collections.Generic.IEnumerable<EItemInfoButton> __result)
         {
-            var list = __result.ToList();
-            list.Insert(list.IndexOf(EItemInfoButton.Fold), EItemInfoButton.UnloadAmmo);
-            __result = list;
+            __result = WithUnloadAction(__result, EItemInfoButton.Fold);
         }
+    }
+
+    private static Il2CppSystem.Collections.Generic.List<EItemInfoButton> WithUnloadAction(
+        Il2CppSystem.Collections.Generic.IEnumerable<EItemInfoButton> interactions, EItemInfoButton before)
+    {
+        var list = new Il2CppSystem.Collections.Generic.List<EItemInfoButton>();
+        foreach (var interaction in interactions)
+        {
+            list.Add(interaction);
+        }
+
+        if (!list.Contains(EItemInfoButton.UnloadAmmo))
+        {
+            int index = list.IndexOf(before);
+            list.Insert(index < 0 ? list.Count : index, EItemInfoButton.UnloadAmmo);
+        }
+
+        return list;
     }
 
     // The scav inventory screen has two inventory controllers, the player's and the scav's. Unload always uses the player's, which causes issues
@@ -74,7 +90,7 @@ public static class UnloadAmmoPatches
                 return true;
             }
 
-            if (magazine.Owner == __instance || magazine.Owner is not InventoryController ownerInventoryController)
+            if (magazine.Owner is not InventoryController ownerInventoryController || ownerInventoryController.Pointer == __instance.Pointer)
             {
                 return true;
             }
@@ -91,11 +107,12 @@ public static class UnloadAmmoPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.GetDeclaredConstructors(typeof(ScavengerInventoryScreen.ScavengerInventoryScreenController)).Single();
+            return AccessTools.DeclaredConstructor(typeof(ScavengerInventoryScreen.ScavengerInventoryScreenController),
+                [typeof(OfflineInventoryController), typeof(OfflineInventoryController), typeof(IHealthController), typeof(Stash), typeof(IEftSession)]);
         }
 
         [PatchPrefix]
-        public static void Prefix(InventoryController scavController)
+        public static void Prefix(OfflineInventoryController scavController)
         {
             scavController.Inventory.Stash = null;
         }

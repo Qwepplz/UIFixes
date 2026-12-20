@@ -1,46 +1,129 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
+using Comfort.Common;
+using Il2CppInterop.Runtime.Attributes;
+using Il2CppInterop.Runtime.Injection;
 using UnityEngine;
+using ManagedTaskCompletionSource = System.Threading.Tasks.TaskCompletionSource;
 
 namespace UIFixes;
 
-public class TaskSerializerBase : MonoBehaviour
+public class TaskSerializerBase(IntPtr pointer) : MonoBehaviour(pointer)
 {
-    protected static int GlobalDepth = 0;
-}
+    private static readonly List<TaskSerializerBase> Active = [];
+    private ManagedTaskCompletionSource _completion;
+    private Action _advance;
+    private IDisposable _enumerator;
 
-public class TaskSerializer<T, TaskT> : TaskSerializerBase
-{
-    private int _depth;
-    private Func<T, Task<TaskT>> _func;
-    private Func<T, TaskT, bool> _canContinue;
-    private IEnumerator<T> _enumerator;
-    private Task<TaskT> _currentTask;
-    private TaskCompletionSource _totalTask;
-
-    public Task Initialize(IEnumerable<T> items, Func<T, Task<TaskT>> func, Func<T, TaskT, bool> canContinue = null)
+    [HideFromIl2Cpp]
+    public static T Attach<T>(GameObject owner) where T : TaskSerializerBase
     {
-        _enumerator = items.GetEnumerator();
-        _func = func;
-        _canContinue = canContinue;
+        if (!ClassInjector.IsTypeRegisteredInIl2Cpp<TaskSerializerBase>())
+        {
+            ClassInjector.RegisterTypeInIl2Cpp<TaskSerializerBase>();
+        }
 
-        _currentTask = null;
-        _totalTask = new TaskCompletionSource();
+        if (!ClassInjector.IsTypeRegisteredInIl2Cpp<T>())
+        {
+            ClassInjector.RegisterTypeInIl2Cpp<T>();
+        }
 
-        ++GlobalDepth;
-        _depth = GlobalDepth;
+        return owner.AddComponent<T>();
+    }
+
+    [HideFromIl2Cpp]
+    public Task Initialize<T, TResult>(IEnumerable<T> items, Func<T, Task<TResult>> run, Func<T, TResult, bool> canContinue = null)
+    {
+        var enumerator = items.GetEnumerator();
+        Task<TResult> current = null;
+        _completion = new ManagedTaskCompletionSource();
+        _enumerator = enumerator;
+        Active.Add(this);
+
+        _advance = () =>
+        {
+            if (current != null)
+            {
+                if (!current.IsCompleted)
+                {
+                    return;
+                }
+
+                if (current.IsCanceled)
+                {
+                    _completion.TrySetCanceled();
+                    Complete();
+                    return;
+                }
+
+                if (current.IsFaulted)
+                {
+                    _completion.TrySetException(current.Exception.InnerExceptions);
+                    Complete();
+                    return;
+                }
+
+                if (canContinue != null && !canContinue(enumerator.Current, current.Result))
+                {
+                    return;
+                }
+            }
+
+            if (enumerator.MoveNext())
+            {
+                current = run(enumerator.Current);
+            }
+            else
+            {
+                Complete();
+            }
+        };
 
         LateUpdate();
+        return _completion.Task;
+    }
 
-        return _totalTask.Task;
+    [HideFromIl2Cpp]
+    internal async Task<IResult> InitializeUntilFailure<T>(IEnumerable<T> items, Func<T, Task<IResult>> run)
+    {
+        IResult result = SuccessfulResult.New;
+        await Initialize<T, IResult>(items.TakeWhile(_ => result.Succeed), async item => result = await run(item));
+        return result;
+    }
+
+    [HideFromIl2Cpp]
+    public Task Initialize<T>(IEnumerable<T> items, Action<T> action, Func<T, bool> canContinue = null)
+    {
+        return Initialize(items, item =>
+        {
+            action(item);
+            return Task.FromResult(true);
+        }, canContinue != null ? (item, _) => canContinue(item) : null);
+    }
+
+    [HideFromIl2Cpp]
+    public Task Initialize<T>(IEnumerable<T> items, Func<T, Task> run, Func<T, bool> canContinue = null)
+    {
+        return Initialize(items, async item =>
+        {
+            try
+            {
+                await run(item);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }, canContinue != null ? (item, _) => canContinue(item) : null);
     }
 
     public void Cancel()
     {
-        if (!_totalTask.Task.IsCompleted)
+        if (_completion?.TrySetCanceled() == true)
         {
-            _totalTask.TrySetCanceled();
             Complete();
         }
     }
@@ -52,84 +135,40 @@ public class TaskSerializer<T, TaskT> : TaskSerializerBase
 
     public void LateUpdate()
     {
-        if (_totalTask.Task.IsCompleted)
+        if (_advance == null || Active[^1] != this)
         {
             return;
         }
 
-        // There is a child task serializer running
-        if (GlobalDepth > _depth)
+        try
         {
-            return;
+            _advance();
         }
-
-        if (_currentTask != null)
+        catch (Exception exception)
         {
-            if (_currentTask.IsCanceled)
-            {
-                Complete();
-                return;
-            }
-
-            if (!_currentTask.IsCompleted)
-            {
-                return;
-            }
-
-            if (_canContinue != null && !_canContinue(_enumerator.Current, _currentTask.Result))
-            {
-                return;
-            }
-        }
-
-        if (_enumerator.MoveNext())
-        {
-            _currentTask = _func(_enumerator.Current);
-        }
-        else
-        {
+            _completion.TrySetException(exception);
             Complete();
         }
     }
 
     private void Complete()
     {
-        _totalTask.TryComplete();
-        --GlobalDepth;
-        _func = null;
-        Destroy(this);
-    }
-}
-
-public class TaskSerializer<T> : TaskSerializer<T, bool>
-{
-    public Task Initialize(IEnumerable<T> items, Action<T> action, Func<T, bool> canContinue = null)
-    {
-        Task<bool> Func(T t)
+        _advance = null;
+        Active.Remove(this);
+        var enumerator = _enumerator;
+        _enumerator = null;
+        try
         {
-            action(t);
-            return Task.FromResult(true);
+            enumerator.Dispose();
+            _completion.TrySetResult();
         }
-
-        return base.Initialize(items, Func, canContinue != null ? (x, _) => canContinue(x) : null);
-    }
-
-    public Task Initialize(IEnumerable<T> items, Func<T, Task> func, Func<T, bool> canContinue = null)
-    {
-        async Task<bool> Wrapper(T t)
+        catch (Exception exception)
         {
-            try
-            {
-                await func(t);
-                return true;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
+            _completion.TrySetException(exception);
         }
-
-        return base.Initialize(items, Wrapper, canContinue != null ? (x, _) => canContinue(x) : null);
+        finally
+        {
+            Destroy(this);
+        }
     }
-
 }

@@ -8,7 +8,7 @@ using EFT.UI;
 using EFT.UI.DragAndDrop;
 using EFT.UI.WeaponModding;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 using UnityEngine.EventSystems;
 
@@ -25,6 +25,7 @@ public static class DropdownPatches
 
         new SlotViewClickOpenPatch().Enable();
         new ItemSelectionCellClickOpenPatch().Enable();
+        new FuelSelectionCellClickOpenPatch().Enable();
 
         new EmptySlotRemovePointerDownPatch().Enable();
         new EmptySlotInteractablePatch().Enable();
@@ -129,6 +130,15 @@ public static class DropdownPatches
         }
     }
 
+    public class FuelSelectionCellClickOpenPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(FuelSelectionCell), nameof(FuelSelectionCell.Awake), Type.EmptyTypes);
+
+        [PatchPostfix]
+        private static void Postfix(FuelSelectionCell __instance) => ItemSelectionCellClickOpenPatch.Postfix(__instance);
+    }
+
     // BSG uses PointerDown() here but every other choice is on click
     public class EmptySlotRemovePointerDownPatch : ModulePatch
     {
@@ -153,9 +163,9 @@ public static class DropdownPatches
         }
 
         [PatchPrefix]
-        public static bool Prefix(bool value, ref bool ____interactable)
+        public static bool Prefix(EmptyItemView __instance, bool value)
         {
-            ____interactable = value;
+            __instance._interactable = value;
             return false;
         }
     }
@@ -168,16 +178,16 @@ public static class DropdownPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(EmptyItemView __instance, ref bool ____interactable, ModdingSelectableItemContext ____itemContext)
+        public static void Postfix(EmptyItemView __instance)
         {
             // initialize _interactable since BSG can't be bothered to
-            ____interactable = true;
+            __instance._interactable = true;
 
             __instance.GetOrAddComponent<ClickHandler>().Init(() =>
             {
                 if (__instance.Interactable) // normal behavior
                 {
-                    ____itemContext?.ToggleSelection();
+                    __instance._itemContext?.ToggleSelection();
                 }
                 else // Patched behavior
                 {
@@ -245,7 +255,7 @@ public static class DropdownPatches
         }
     }
 
-    private class ClickHandler : MonoBehaviour, IPointerClickHandler
+    private class ClickHandler(System.IntPtr pointer) : MonoBehaviour(pointer), IPointerClickHandler
     {
         private Action _onClick;
 

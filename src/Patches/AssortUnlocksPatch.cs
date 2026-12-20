@@ -1,29 +1,34 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Text.Json;
 using System.Threading.Tasks;
 using EFT;
-using EFT.UI;
 using EFT.UI.Ragfair;
 using HarmonyLib;
-using Newtonsoft.Json;
-using SPT.Common.Http;
-using SPT.Reflection.Patching;
+using SPTushonka.Common.Http;
+using SPTushonka.Reflection.Patching;
 
 namespace UIFixes;
 
 public class AssortUnlocksPatch : ModulePatch
 {
-    private static bool Loading = false;
-    private static Dictionary<string, string> AssortUnlocks = null;
+    private static bool Loading;
+    private static Dictionary<string, string> AssortUnlocks;
 
     protected override MethodBase GetTargetMethod()
     {
-        return AccessTools.Method(typeof(OfferView), nameof(OfferView.AvailableOfferStatus));
+        var target = AccessTools.DeclaredMethod(typeof(OfferView), nameof(OfferView.AvailableOfferStatus), Type.EmptyTypes);
+        if (target is null || target.IsStatic || target.ReturnType != typeof(bool))
+        {
+            throw new MissingMethodException("EFT.UI.Ragfair.OfferView", "bool AvailableOfferStatus()");
+        }
+
+        return target;
     }
 
     [PatchPostfix]
-    public static void Postfix(OfferView __instance, HoverTooltipArea ____hoverTooltipArea)
+    public static void Postfix(OfferView __instance)
     {
         if (!Settings.ShowRequiredQuest.Value)
         {
@@ -32,34 +37,39 @@ public class AssortUnlocksPatch : ModulePatch
 
         if (AssortUnlocks == null && !Loading)
         {
-            Loading = true;
-
-            Task<string> response = RequestHandler.GetJsonAsync("/uifixes/assortUnlocks");
-            response.ContinueWith(task =>
-            {
-                string json = task.Result;
-                if (!String.IsNullOrEmpty(json))
-                {
-                    try
-                    {
-                        AssortUnlocks = JsonConvert.DeserializeObject<Dictionary<string, string>>(json);
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.LogError(ex);
-                    }
-                }
-
-                Loading = false;
-            });
+            _ = LoadAssortUnlocks();
         }
 
-        if (__instance.Offer.Locked)
+        var offer = __instance.Offer;
+        if (offer is not { Locked: true } ||
+            AssortUnlocks?.TryGetValue(offer.Item.Id, out string questName) != true)
         {
-            if (AssortUnlocks != null && AssortUnlocks.TryGetValue(__instance.Offer.Item.Id, out string questName))
-            {
-                ____hoverTooltipArea.SetMessageText(____hoverTooltipArea.Message + " (" + questName.Localized() + ")", true);
-            }
+            return;
+        }
+
+        var area = __instance._hoverTooltipArea;
+        string suffix = " (" + questName.Localized() + ")";
+        if (area.Message?.EndsWith(suffix, StringComparison.Ordinal) != true)
+        {
+            area.SetMessageText(area.Message + suffix, true);
+        }
+    }
+
+    private static async Task LoadAssortUnlocks()
+    {
+        Loading = true;
+        try
+        {
+            string json = await RequestHandler.GetJsonAsync("/uifixes/assortUnlocks");
+            AssortUnlocks = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception);
+        }
+        finally
+        {
+            Loading = false;
         }
     }
 }

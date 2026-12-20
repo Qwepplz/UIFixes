@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace UIFixes;
 
-public class MultiSelectDebug : MonoBehaviour
+public class MultiSelectDebug(System.IntPtr pointer) : MonoBehaviour(pointer)
 {
     private GUIStyle _guiStyle;
     private Rect _guiRect = new(20, 70, 0, 0);
@@ -38,7 +38,7 @@ public class MultiSelectDebug : MonoBehaviour
         builder.AppendFormat("Hovered: <color=aqua>{0}</color>\n", FormatItemContext(ItemUiContext.Instance.CurrentItemContext));
         builder.AppendFormat("Items: <color=yellow>{0}</color>\n", MultiSelect.Count);
 
-        foreach (MultiSelectItemContext itemContext in MultiSelect.SortedItemContexts())
+        foreach (var itemContext in MultiSelect.SortedItemContexts())
         {
             builder.AppendFormat("{0}\n", FormatItemContext(itemContext));
         }
@@ -46,7 +46,7 @@ public class MultiSelectDebug : MonoBehaviour
         if (MultiSelect.SecondaryContexts.Any())
         {
             builder.AppendFormat("Secondary Items: <color=yellow>{0}</color>\n", MultiSelect.SecondaryCount);
-            foreach (MultiSelectItemContext itemContext in MultiSelect.SecondaryContexts)
+            foreach (var itemContext in MultiSelect.SecondaryContexts)
             {
                 builder.AppendFormat("x{0} {1}\n", itemContext.Item.StackObjectsCount, itemContext.Item.ToString());
             }

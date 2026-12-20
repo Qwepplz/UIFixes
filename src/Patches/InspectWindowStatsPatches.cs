@@ -3,29 +3,26 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
-using System.Reflection.Emit;
-using System.Text.RegularExpressions;
 using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
 using EFT.Utilities;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace UIFixes;
 
-public static class InspectWindowStatsPatches
+public static partial class InspectWindowStatsPatches
 {
     public static void Enable()
     {
         new CalculateModStatsPatch().Enable();
         new CompareModStatsPatch().Enable();
         new AddShowHideModStatsButtonPatch().Enable();
-        new FormatCompactValuesPatch().Enable();
-        new FormatFullValuesPatch().Enable();
+        EnableFormatting();
         new FixDurabilityBarPatch().Enable();
 
         new HighlightSlotsPatch().Enable();
@@ -42,42 +39,38 @@ public static class InspectWindowStatsPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(
-            ItemSpecificationPanel __instance,
-            Item ____item,
-            SimpleTooltip ____secondaryTooltip,
-            ref ViewList<ItemAttribute, CompactCharacteristicPanel> ____compactBarAttributeViewers,
-            ViewList<ItemAttribute, CompactCharacteristicDropdownPanel> ____createdCompatibleAttrivieViewers)
+        public static void Postfix(ItemSpecificationPanel __instance)
         {
-            if (!Settings.ShowModStats.Value || ____item is not Mod)
+            if (!Settings.ShowModStats.Value || __instance._item is not Mod)
             {
                 return;
             }
 
-            var deepAttributes = GetDeepAttributes(____item, out bool changed);
+            var deepAttributes = GetDeepAttributes(__instance._item, out bool changed);
             if (!changed)
             {
                 return;
             }
 
             // Clean up existing one
-            if (____compactBarAttributeViewers is IDisposable compactPanels)
+            if (__instance._compactBarAttributeViewers is IDisposable compactPanels)
             {
                 compactPanels.Dispose();
             }
 
-            ____compactBarAttributeViewers = new ViewList<ItemAttribute, CompactCharacteristicPanel>(
+            __instance._compactBarAttributeViewers = new ViewList<ItemAttribute, CompactCharacteristicPanel>(
                 deepAttributes,
                 __instance._compactCharTemplate,
                 __instance._compactPanel,
-                (attribute, viewer) => viewer.Show(attribute, ____secondaryTooltip, __instance.Examined, 100)); ;
+                (Il2CppSystem.Action<ItemAttribute, CompactCharacteristicPanel>)new Action<ItemAttribute, CompactCharacteristicPanel>(
+                    (attribute, viewer) => viewer.Show(attribute, __instance._secondaryTooltip, __instance.Examined, 100)));
 
-            if (____compactBarAttributeViewers.Any())
+            if (__instance._compactBarAttributeViewers.Any())
             {
-                ____compactBarAttributeViewers.Last().Value.OnTextWidthCalculated += __instance.CompactItemTextCalculated;
-                int siblingIndex = ____compactBarAttributeViewers.Last().Value.Transform.GetSiblingIndex();
+                __instance._compactBarAttributeViewers.Last().Value.OnTextWidthCalculated += __instance.CompactItemTextCalculated;
+                int siblingIndex = __instance._compactBarAttributeViewers.Last().Value.Transform.GetSiblingIndex();
 
-                foreach (var item in ____createdCompatibleAttrivieViewers)
+                foreach (var item in __instance._createdCompatibleAttrivieViewers)
                 {
                     item.Value.Transform.SetSiblingIndex(++siblingIndex);
                 }
@@ -116,12 +109,12 @@ public static class InspectWindowStatsPatches
             {
                 float maxDurability = armorComponents.Sum(c => c.Repairable.Durability);
 
-                var itemAttributeClass = new ItemAttribute(EItemAttributeId.ArmorPoints)
+                var itemAttributeClass = new ItemAttribute(Il2CppSystem.Enum.ToObject(Il2CppInterop.Runtime.Il2CppType.Of<EItemAttributeId>(), (int)EItemAttributeId.ArmorPoints).Cast<Il2CppSystem.Enum>())
                 {
                     Name = EItemAttributeId.ArmorPoints.GetName(),
-                    Base = () => maxDurability,
-                    StringValue = () => Math.Round(maxDurability, 1).ToString(CultureInfo.InvariantCulture),
-                    DisplayType = () => EItemAttributeDisplayType.Compact
+                    Base = (Il2CppSystem.Func<float>)new Func<float>(() => maxDurability),
+                    StringValue = (Il2CppSystem.Func<string>)new Func<string>(() => Math.Round(maxDurability, 1).ToString(CultureInfo.InvariantCulture)),
+                    DisplayType = (Il2CppSystem.Func<EItemAttributeDisplayType>)new Func<EItemAttributeDisplayType>(() => EItemAttributeDisplayType.Compact)
                 };
 
                 compareItem.Attributes.Insert(0, itemAttributeClass);
@@ -129,20 +122,21 @@ public static class InspectWindowStatsPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(ItemSpecificationPanel __instance, Item compareItem, ViewList<ItemAttribute, CompactCharacteristicPanel> ____compactBarAttributeViewers)
+        public static void Postfix(ItemSpecificationPanel __instance, Item compareItem)
         {
             if (!Settings.ShowModStats.Value || compareItem is not Mod)
             {
                 return;
             }
 
-            List<ItemAttribute> deepAttributes = GetDeepAttributes(compareItem, out bool changed);
+            var deepAttributes = GetDeepAttributes(compareItem, out bool changed);
             if (!changed)
             {
                 return;
             }
 
-            ItemSpecificationPanel.CG_Compare(____compactBarAttributeViewers, deepAttributes); // Updates attributes, name is due to be called from Compare
+            ItemSpecificationPanel.Method_Internal_Static_Void_ViewList_2_ItemAttribute_TPanelType_IReadOnlyCollection_1_ItemAttribute_0(
+                __instance._compactBarAttributeViewers, deepAttributes);
         }
     }
 
@@ -159,9 +153,9 @@ public static class InspectWindowStatsPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(ItemSpecificationPanel __instance, ContextInteractions<EItemInfoButton> contextInteractions, Item ____item)
+        public static void Postfix(ItemSpecificationPanel __instance, ContextInteractions<EItemInfoButton> contextInteractions)
         {
-            if (____item is not Mod)
+            if (__instance._item is not Mod)
             {
                 return;
             }
@@ -198,106 +192,15 @@ public static class InspectWindowStatsPatches
             contextInteractions.OnRedrawRequired += CreateButton;
 
             // And unsubscribe when the window goes away
-            buttonsContainer.R().UI.AddDisposable(() =>
+            buttonsContainer.R().UI.AddDisposable((Il2CppSystem.Action)new Action(() =>
             {
                 contextInteractions.OnRedrawRequired -= CreateButton;
                 Settings.ShowModStats.SettingChanged -= OnSettingChanged;
-            });
+            }));
 
             CreateButton();
         }
     }
-
-    public class FormatCompactValuesPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(CompactCharacteristicPanel), nameof(CompactCharacteristicPanel.SetValues));
-        }
-
-        [PatchPostfix]
-        public static void Postfix(CompactCharacteristicPanel __instance)
-        {
-            try
-            {
-                FormatText(__instance, __instance.ValueText);
-            }
-            catch (Exception ex)
-            {
-                Logger.LogError(ex);
-            }
-        }
-    }
-
-    public class FormatFullValuesPatch : ModulePatch
-    {
-        private static MethodInfo RoundToIntMethod;
-        private static MethodInfo ToStringMethod;
-
-        protected override MethodBase GetTargetMethod()
-        {
-            RoundToIntMethod = AccessTools.Method(typeof(Mathf), nameof(Mathf.RoundToInt));
-            ToStringMethod = AccessTools.Method(typeof(float), nameof(float.ToString), [typeof(string)]);
-
-            return AccessTools.Method(typeof(CharacteristicPanel), nameof(CharacteristicPanel.SetValues));
-        }
-
-        [PatchPostfix]
-        public static void Postfix(CharacteristicPanel __instance)
-        {
-            try
-            {
-                FormatText(__instance, __instance.ValueText, true);
-            }
-            catch (Exception ex)
-            {
-                Logger.LogError(ex);
-            }
-        }
-
-        // This transpiler looks for where it rounds a float to an int, and skips that. Instead it calls ToString("0.0#") on it
-        [PatchTranspiler]
-        public static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions)
-        {
-            int skip = 0;
-            CodeInstruction lastInstruction = null;
-            CodeInstruction currentInstruction = null;
-            foreach (var instruction in instructions)
-            {
-                if (lastInstruction == null)
-                {
-                    lastInstruction = instruction;
-                    continue;
-                }
-
-                currentInstruction = instruction;
-
-                if (skip > 0)
-                {
-                    --skip;
-                }
-                else if (currentInstruction.Calls(RoundToIntMethod))
-                {
-                    yield return new CodeInstruction(OpCodes.Ldloca_S, 17);
-                    yield return new CodeInstruction(OpCodes.Ldstr, "0.0#");
-                    yield return new CodeInstruction(OpCodes.Call, ToStringMethod);
-                    skip = 4;
-                }
-                else
-                {
-                    yield return lastInstruction;
-                }
-
-                lastInstruction = instruction;
-            }
-
-            if (currentInstruction != null)
-            {
-                yield return currentInstruction;
-            }
-        }
-    }
-
 
     // Bar width is currently set to durability/100, and that 100 is pretty much hardcoded by the client
     // Just clamp the bar to keep it from overflowing
@@ -333,7 +236,7 @@ public static class InspectWindowStatsPatches
             }
 
             itemUiContext.RegisterView(itemContext);
-            __instance.R().UI.AddDisposable(() => itemUiContext.UnregisterView(itemContext));
+            __instance.R().UI.AddDisposable((Il2CppSystem.Action)new Action(() => itemUiContext.UnregisterView(itemContext)));
         }
     }
 
@@ -381,127 +284,10 @@ public static class InspectWindowStatsPatches
         }
     }
 
-    // These fields are percents, but have been manually multipied by 100 already
-    private static readonly EItemAttributeId[] NonPercentPercents = [EItemAttributeId.ChangeMovementSpeed, EItemAttributeId.ChangeTurningSpeed, EItemAttributeId.Ergonomics];
-
-    private static void FormatText(CompactCharacteristicPanel panel, TextMeshProUGUI textMesh, bool fullBar = false)
-    {
-        // Comparisons are shown as <value>(<changed>)
-        // <value> is from each attribute type's StringValue() function, so is formatted *mostly* ok
-        // <changed> is just naively formatted with ToString("F2"), so I have to figure out what it is and fix that
-        // This method is a gnarly pile of regex and replacements, blame BSG
-        if (!Settings.StyleItemPanel.Value)
-        {
-            return;
-        }
-
-        // These come from CompactCharacteristicPanel._increasingColor and _decreasingColor, which are hardcoded. Hardcoding here too because 
-        // CharacteristicPanel doesn't define and you get clear
-        const string increasingColorHex = "#5EC1FF";
-        const string decreasingColorHex = "#C40000";
-
-        string text = textMesh.text;
-        var wrappedPanel = panel.R();
-        ItemAttribute attribute = wrappedPanel.ItemAttribute;
-
-        // Holy shit did they mess up MOA. Half of the calculation is done in the StringValue() method, so calculating delta from Base() loses all that
-        // Plus, they round the difference to the nearest integer (!?)
-        // Completely redo it
-        if ((EItemAttributeId)attribute.Id == EItemAttributeId.CenterOfImpact)
-        {
-            var compareAttribute = wrappedPanel.CompareItemAttribute;
-            if (compareAttribute != null)
-            {
-                string currentStringValue = attribute.StringValue();
-                var moaMatch = Regex.Match(currentStringValue, @"^(\S+)");
-                if (float.TryParse(moaMatch.Groups[1].Value, out float moa))
-                {
-                    string compareStringValue = compareAttribute.StringValue();
-                    moaMatch = Regex.Match(compareStringValue, @"^(\S+)");
-                    if (float.TryParse(moaMatch.Groups[1].Value, out float compareMoa))
-                    {
-                        float delta = compareMoa - moa;
-                        string final = currentStringValue;
-                        if (Math.Abs(delta) > 0)
-                        {
-                            string sign = delta > 0 ? "+" : "";
-                            string color = (attribute.LessIsGood && delta < 0) || (!attribute.LessIsGood && delta > 0) ? increasingColorHex : decreasingColorHex;
-                            final += " <color=" + color + ">(" + sign + delta.ToString("0.0#") + ")</color>";
-                        }
-
-                        textMesh.text = final;
-                        return;
-                    }
-                }
-            }
-        }
-
-        // Some percents are formatted with ToString("P1"), which puts a space before the %. These are percents from 0-1, so the <changed> value need to be converted
-        var match = Regex.Match(text, @" %\(([+-].*)\)");
-        if (match.Success)
-        {
-            // If this fails to parse, I don't know what it is, leave it be
-            if (float.TryParse(match.Groups[1].Value, out float value))
-            {
-                string sign = value > 0 ? "+" : "";
-                string color = (attribute.LessIsGood && value < 0) || (!attribute.LessIsGood && value > 0) ? increasingColorHex : decreasingColorHex;
-
-                // Except some that have a space weren't actually formatted with P1 and are 0-100 with a manually added " %"
-                text = NonPercentPercents.Contains((EItemAttributeId)attribute.Id)
-                    ? Regex.Replace(text, @"%\([+-].*\)", "%<color=" + color + ">(" + sign + value + "%)</color>")
-                    : Regex.Replace(text, @"%\([+-].*\)", "%<color=" + color + ">(" + sign + value.ToString("P1") + ")</color>");
-            }
-        }
-        else
-        {
-            // Others are rendered as num + "%", so there's no space before the %. These are percents but are from 0-100, not 0-1.
-            match = Regex.Match(text, @"(\S)%\(([+-].*)\)");
-            if (match.Success)
-            {
-                // If this fails to parse, I don't know what it is, leave it be
-                if (float.TryParse(match.Groups[2].Value, out float value))
-                {
-                    string sign = value > 0 ? "+" : "";
-                    string color = (attribute.LessIsGood && value < 0) || (!attribute.LessIsGood && value > 0) ? increasingColorHex : decreasingColorHex;
-                    text = Regex.Replace(text, @"(\S)%\(([+-].*)\)", match.Groups[1].Value + "%<color=" + color + ">(" + sign + value + "%)</color>");
-                }
-            }
-            else
-            {
-                // Finally the ones that aren't percents
-                match = Regex.Match(text, @"\(([+-].*)\)");
-                if (match.Success)
-                {
-                    // If this fails to parse, I don't know what it is, leave it be
-                    if (float.TryParse(match.Groups[1].Value, out float value))
-                    {
-                        string sign = value > 0 ? "+" : "";
-                        string color = (attribute.LessIsGood && value < 0) || (!attribute.LessIsGood && value > 0) ? increasingColorHex : decreasingColorHex;
-                        if (fullBar && Math.Abs(value) >= 1)
-                        {
-                            // Fullbar rounds to nearest int, but I transpiled it not to. Restore the rounding, but only if the value won't just round to 0
-                            value = Mathf.RoundToInt(value);
-                        }
-                        text = Regex.Replace(text, @"\(([+-].*)\)", "<color=" + color + ">(" + sign + value + ")</color>");
-                    }
-                }
-            }
-        }
-
-        // Remove trailing 0s
-        text = RemoveTrailingZeros(text);
-
-        // Fix spacing
-        text = text.Replace(" %", "%");
-        text = text.Replace("(", " (");
-
-        textMesh.text = text;
-    }
-
-    private static List<ItemAttribute> GetDeepAttributes(Item item, out bool changed)
+    private static Il2CppSystem.Collections.Generic.List<ItemAttribute> GetDeepAttributes(Item item, out bool changed)
     {
         changed = false;
-        var itemAttributes = item.Attributes.Where(a => a.DisplayType() == EItemAttributeDisplayType.Compact).ToList();
+        var itemAttributes = item.Attributes.Where(a => a.DisplayType.Invoke() == EItemAttributeDisplayType.Compact).ToList();
         foreach (var subItem in item.GetAllItems()) // This get all items, recursively
         {
             if (subItem == item)
@@ -509,21 +295,28 @@ public static class InspectWindowStatsPatches
                 continue;
             }
 
-            var subAttributes = subItem.Attributes.Where(a => a.DisplayType() == EItemAttributeDisplayType.Compact).ToList();
+            var subAttributes = subItem.Attributes.Where(a => a.DisplayType.Invoke() == EItemAttributeDisplayType.Compact).ToList();
             itemAttributes = CombineAttributes(itemAttributes, subAttributes).ToList();
             changed = true;
         }
 
-        return itemAttributes;
+        var nativeAttributes = new Il2CppSystem.Collections.Generic.List<ItemAttribute>();
+        foreach (var attribute in itemAttributes)
+        {
+            nativeAttributes.Add(attribute);
+        }
+
+        return nativeAttributes;
     }
+
+    private static EItemAttributeId GetAttributeId(ItemAttribute attribute) => (EItemAttributeId)Il2CppSystem.Convert.ToInt32(attribute.Id);
 
     private static IEnumerable<ItemAttribute> CombineAttributes(IList<ItemAttribute> first, IList<ItemAttribute> second)
     {
-        foreach (EItemAttributeId id in first.Select(a => a.Id).Union(second.Select(a => a.Id)).Select(v => (EItemAttributeId)v))
+        foreach (EItemAttributeId id in first.Select(GetAttributeId).Union(second.Select(GetAttributeId)))
         {
-            // Need to cast the id since it's of type Enum for some reason
-            var attribute = first.FirstOrDefault(a => (EItemAttributeId)a.Id == id);
-            var other = second.FirstOrDefault(a => (EItemAttributeId)a.Id == id);
+            var attribute = first.FirstOrDefault(a => GetAttributeId(a) == id);
+            var other = second.FirstOrDefault(a => GetAttributeId(a) == id);
             if (attribute == null)
             {
                 yield return other;
@@ -535,29 +328,29 @@ public static class InspectWindowStatsPatches
             else
             {
                 var combined = attribute.Clone();
-                switch (attribute.Id)
+                switch (id)
                 {
                     case EItemAttributeId.EffectiveDist:
                     case EItemAttributeId.SightingRange:
-                        combined.Base = () => Math.Max(attribute.Base(), other.Base());
-                        combined.StringValue = () => combined.Base().ToString();
+                        combined.Base = (Il2CppSystem.Func<float>)new Func<float>(() => Math.Max(attribute.Base.Invoke(), other.Base.Invoke()));
+                        combined.StringValue = (Il2CppSystem.Func<string>)new Func<string>(() => combined.Base.Invoke().ToString());
                         break;
                     case EItemAttributeId.Accuracy:
                     case EItemAttributeId.Recoil:
-                        combined.Base = () => attribute.Base() + other.Base();
-                        combined.StringValue = () => combined.Base() + "%";
+                        combined.Base = (Il2CppSystem.Func<float>)new Func<float>(() => attribute.Base.Invoke() + other.Base.Invoke());
+                        combined.StringValue = (Il2CppSystem.Func<string>)new Func<string>(() => combined.Base.Invoke() + "%");
                         break;
                     case EItemAttributeId.Loudness:
                     case EItemAttributeId.Ergonomics:
                     case EItemAttributeId.Velocity:
-                        combined.Base = () => attribute.Base() + other.Base();
-                        combined.StringValue = () => combined.Base().ToString();
+                        combined.Base = (Il2CppSystem.Func<float>)new Func<float>(() => attribute.Base.Invoke() + other.Base.Invoke());
+                        combined.StringValue = (Il2CppSystem.Func<string>)new Func<string>(() => combined.Base.Invoke().ToString());
                         break;
                     case EItemAttributeId.DurabilityBurn:
                     case EItemAttributeId.HeatFactor:
                     case EItemAttributeId.CoolFactor:
-                        combined.Base = () => attribute.Base() + other.Base();
-                        combined.StringValue = () => combined.Base().ToString("P1");
+                        combined.Base = (Il2CppSystem.Func<float>)new Func<float>(() => attribute.Base.Invoke() + other.Base.Invoke());
+                        combined.StringValue = (Il2CppSystem.Func<string>)new Func<string>(() => combined.Base.Invoke().ToString("P1"));
                         break;
                     case EItemAttributeId.RaidModdable:
                         break;
@@ -570,14 +363,4 @@ public static class InspectWindowStatsPatches
         }
     }
 
-    public static string RemoveTrailingZeros(string input)
-    {
-        // This matches: a number (so it doesn't apply to periods in words), named "integer"
-        // Followed by either
-        // a) a dot, some digits, and then a non-zero digit (named "significantDigits"), which is followed by one or more trailing 0
-        // b) a dot and some trailing 0
-        // And all that is replaced to the original integer, and the significantDigits (if they exist)
-        // If neither matches this doesn't match and does nothing
-        return Regex.Replace(input, @"(?<integer>\d)((?<significantDecimals>\.[0-9]*[1-9])0*\b)?(\.0+\b)?", "${integer}${significantDecimals}");
-    }
 }

@@ -1,7 +1,8 @@
+using System;
 using System.Reflection;
 using EFT.InputSystem;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 
 namespace UIFixes;
@@ -17,7 +18,7 @@ public static class TextboxPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.DeclaredMethod(typeof(InputKey), nameof(InputKey.Update));
+            return AccessTools.DeclaredMethod(typeof(InputKey), nameof(InputKey.Update), Type.EmptyTypes);
         }
 
         [PatchPrefix]
@@ -38,7 +39,8 @@ public static class TextboxPatches
                 return true;
             }
 
-            __instance.Press = InputManager.UpdateInputMatrix[0, (int)__instance.Press];
+            var states = InputManager.UpdateInputMatrix.Cast<Il2CppSystem.Array>();
+            __instance.Press = states.GetValue(0, (int)__instance.Press).Unbox<EKeyPress>();
             return false;
         }
     }

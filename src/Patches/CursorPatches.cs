@@ -1,9 +1,7 @@
-using System;
-using System.Linq;
 using System.Reflection;
 using EFT.UI;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 
 namespace UIFixes;
@@ -17,23 +15,20 @@ public static class CursorPatches
 
     public class UnlockCursorPatch : ModulePatch
     {
-        private static readonly FullScreenMode[] WindowedModes = [FullScreenMode.Windowed, FullScreenMode.MaximizedWindow, FullScreenMode.FullScreenWindow];
-
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(CursorSwitcher), nameof(CursorSwitcher.SetCursorLockMode));
+            return AccessTools.DeclaredMethod(typeof(CursorSwitcher), nameof(CursorSwitcher.SetCursorLockMode),
+                [typeof(bool), typeof(FullScreenMode)]);
         }
 
-        [PatchPrefix]
-        public static bool Prefix(bool cursorVisible, FullScreenMode fullscreenMode, Action ____lockModeChanged)
+        [PatchPostfix]
+        public static void Postfix(bool cursorVisible, FullScreenMode fullscreenMode)
         {
-            Cursor.lockState = cursorVisible ?
-                Settings.UnlockCursor.Value && WindowedModes.Contains(fullscreenMode) ? CursorLockMode.None : CursorLockMode.Confined :
-                CursorLockMode.Locked;
-
-            ____lockModeChanged?.Invoke();
-
-            return false;
+            if (cursorVisible && Settings.UnlockCursor.Value &&
+                fullscreenMode is FullScreenMode.Windowed or FullScreenMode.MaximizedWindow or FullScreenMode.FullScreenWindow)
+            {
+                Cursor.lockState = CursorLockMode.None;
+            }
         }
     }
 }

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -8,50 +9,36 @@ using EFT.UI.DragAndDrop;
 
 namespace UIFixes;
 
-public class OpenInteractions(ItemContext itemContext, ItemUiContext itemUiContext) : ContextInteractions<OpenInteractions.Options>(itemUiContext)
+public static class OpenInteractions
 {
-    private readonly ItemContext _itemContext = itemContext;
-
-    public override void ExecuteInteractionInternal(Options interaction)
+    public static ContextInteractions<EItemInfoButton> Create(ItemContext itemContext, ItemUiContext itemUiContext)
     {
-        if (_itemContext == null || _itemContext.Item is not CompoundItem compoundItem)
+        var menu = new ContextInteractions<EItemInfoButton>(itemUiContext);
+        menu.AddDynamicInteraction("UIFixesOpenAll", "All", (Il2CppSystem.Action)new Action(() =>
+            OpenAll(itemContext, itemUiContext)), null, null, null);
+        return menu;
+    }
+
+    private static void OpenAll(ItemContext itemContext, ItemUiContext itemUiContext)
+    {
+        if (itemContext?.Item is not CompoundItem)
         {
             return;
         }
 
-        var taskSerializer = UIContext.gameObject.AddComponent<NestedContainerTaskSerializer>();
-        taskSerializer.Initialize(GetNestedContainers(_itemContext), containerContext =>
+        var taskSerializer = TaskSerializerBase.Attach<NestedContainerTaskSerializer>(itemUiContext.gameObject);
+        taskSerializer.Initialize(GetNestedContainers(itemContext), containerContext =>
         {
             if (containerContext != null)
             {
-                UIContext.OpenItem(containerContext.Item as CompoundItem, containerContext);
+                itemUiContext.OpenItem(containerContext.Item as CompoundItem, containerContext);
             }
 
             return Task.CompletedTask;
         });
     }
 
-    public override bool IsActive(Options button)
-    {
-        return true;
-    }
-
-    public override IResult IsInteractive(Options button)
-    {
-        return SuccessfulResult.New;
-    }
-
-    public override bool HasIcons
-    {
-        get { return false; }
-    }
-
-    public enum Options
-    {
-        All
-    }
-
-    private IEnumerable<ItemContext> GetNestedContainers(ItemContext first)
+    private static IEnumerable<ItemContext> GetNestedContainers(ItemContext first)
     {
         var windowRoot = Singleton<PreloaderUI>.Instance;
         CompoundItem parent = first.Item as CompoundItem;
@@ -72,7 +59,8 @@ public class OpenInteractions(ItemContext itemContext, ItemUiContext itemUiConte
             var targetItemView = windowRoot.GetComponentsInChildren<GridItemView>().FirstOrDefault(itemView => itemView.Item.Id == targetId);
             if (targetItemView == null)
             {
-                yield return null; // Keeps returning null until the window is open
+                yield return null;
+                continue;
             }
 
             parent = targetItemView.Item as CompoundItem;
@@ -81,4 +69,4 @@ public class OpenInteractions(ItemContext itemContext, ItemUiContext itemUiConte
     }
 }
 
-public class NestedContainerTaskSerializer : TaskSerializer<ItemContext> { }
+public class NestedContainerTaskSerializer(System.IntPtr pointer) : TaskSerializerBase(pointer) { }

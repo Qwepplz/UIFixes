@@ -1,14 +1,17 @@
-﻿using System.Collections.Generic;
+﻿using System;
 using System.Linq;
 using System.Reflection;
-using System.Threading.Tasks;
+using System.Text.Json;
 using Comfort.Common;
-using Diz.Utils;
 using EFT;
 using EFT.HandBook;
 using EFT.UI.Ragfair;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using Newtonsoft.Json.Linq;
+using SPTushonka.Reflection.Patching;
+using BuildItems = Il2CppSystem.Collections.Generic.Dictionary<string, int>;
+using OffersTask = Il2CppSystem.Threading.Tasks.Task<Comfort.Common.Result<EFT.UI.Ragfair.OffersList>>;
 
 namespace UIFixes;
 
@@ -19,122 +22,140 @@ public static class FleaSlotSearchPatches
         new HandbookWorkaroundPatch().Enable();
         new LinkedSlotSearchPatch().Enable();
         new MyOffersPatch().Enable();
+        EmptySlotMenuTrigger.EnablePatches();
     }
 
-    // Ragfair search strings are round-tripped through the handbook, so keeping the added suffix requires these shenanigans
     public class HandbookWorkaroundPatch : ModulePatch
     {
+        public record HandbookState(string TemplateId, HandbookNode Node, string PreviousId, bool Added);
+
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(RagFair), nameof(RagFair.SetSearches));
+            return AccessTools.DeclaredMethod(typeof(RagFair), nameof(RagFair.SetSearches),
+                [typeof(EViewListType), typeof(Il2CppReferenceArray<RagfairSearch>), typeof(bool), typeof(FilterRule).MakeByRefType()]);
         }
 
         [PatchPrefix]
-        public static void Prefix(RagFair __instance, RagfairSearch[] searches, ref string __state)
+        public static void Prefix(RagFair __instance, Il2CppReferenceArray<RagfairSearch> searches, out HandbookState __state)
         {
+            __state = null;
             if (!Settings.EnableSlotSearch.Value)
             {
                 return;
             }
 
-            var search = searches.FirstOrDefault(s => s.Type == EFilterType.LinkedSearch && s.StringValue.Contains(":"));
-            if (search != null)
+            for (int index = 0; index < searches.Length; index++)
             {
-                __state = search.StringValue.Split(':')[0];
-                HandbookNode node = __instance._handbook[__state];
-                if (node != null)
+                var search = searches[index];
+                if (search.Type != EFilterType.LinkedSearch || search.StringValue?.IndexOf(':') is not > 0)
                 {
-                    // If the id is in the handbook (any mod slots on actual items), 
-                    // fake out the id so the filter is generated with the slot suffix
-                    node.Data.Id = search.StringValue;
+                    continue;
+                }
+
+                var slotId = search.StringValue;
+                var templateId = slotId[..slotId.IndexOf(':')];
+                var node = __instance._handbook[templateId];
+                if (node == null)
+                {
+                    node = new HandbookNode { Data = new HandbookData { Id = slotId }, IsDummy = true };
+                    __instance._handbook.StructuredItems.AddVirtual(templateId, node);
+                    __state = new HandbookState(templateId, node, null, true);
                 }
                 else
                 {
-                    // If the id is not, like equipment slots, inject a dummy node
-                    HandbookData dummyData = new()
-                    {
-                        Id = search.StringValue
-                    };
-                    HandbookNode dummyNode = new()
-                    {
-                        Data = dummyData,
-                        IsDummy = true
-                    };
-                    __instance._handbook.StructuredItems.AddVirtual(__state, dummyNode);
+                    __state = new HandbookState(templateId, node, node.Data.Id, false);
+                    node.Data.Id = slotId;
                 }
-                searches[searches.IndexOf(search)] = new(EFilterType.LinkedSearch, __state, search.Add);
+
+                searches[index] = new RagfairSearch(EFilterType.LinkedSearch, templateId, search.Add);
+                return;
             }
         }
 
-        [PatchPostfix]
-        public static void Postfix(RagFair __instance, ref string __state)
+        [PatchFinalizer]
+        public static void Finalizer(RagFair __instance, HandbookState __state)
         {
-            if (!Settings.EnableSlotSearch.Value)
+            if (__state == null)
             {
                 return;
             }
 
-            if (__state != null)
+            if (__state.Added)
             {
-                HandbookNode node = __instance._handbook[__state];
-                if (node.IsDummy)
-                {
-                    // We injected this dummy node, remove it
-                    __instance._handbook.StructuredItems.RemoveVirtual(__state);
-                }
-                else
-                {
-                    // Restore the Id back to its normal value
-                    node.Data.Id = __state;
-                }
+                __instance._handbook.StructuredItems.RemoveVirtual(__state.TemplateId);
+            }
+            else
+            {
+                __state.Node.Data.Id = __state.PreviousId;
             }
         }
     }
 
-    // I'm not even trying to make this pretty. Just copied from session implementation
     public class LinkedSlotSearchPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.DeclaredMethod(typeof(EftClientBackendSession), nameof(EftClientBackendSession.GetOffers));
+            return AccessTools.DeclaredMethod(typeof(EftClientBackendSession), nameof(EftClientBackendSession.GetOffers),
+                [typeof(int), typeof(int), typeof(int), typeof(bool), typeof(int), typeof(int), typeof(int),
+                    typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(int),
+                    typeof(bool), typeof(string), typeof(string), typeof(string), typeof(BuildItems), typeof(int), typeof(bool)]);
         }
 
         [PatchPrefix]
-        public static bool Prefix(EftClientBackendSession __instance, ref Task<Result<OffersList>> __result, int page, int limit, int sortType, bool direction, int currency, int priceFrom, int priceTo, int quantityFrom, int quantityTo, int conditionFrom, int conditionTo, bool oneHourExpiration, bool removeBartering, int offerOwnerType, bool onlyFunctional, string handbookId, string linkedSearchId, string neededSearchId, Dictionary<string, int> buildItems, int buildCount, bool updateOfferCount)
+        public static bool Prefix(EftClientBackendSession __instance, ref OffersTask __result, int page, int limit,
+            int sortType, bool direction, int currency, int priceFrom, int priceTo, int quantityFrom, int quantityTo,
+            int conditionFrom, int conditionTo, bool oneHourExpiration, bool removeBartering, int offerOwnerType,
+            bool onlyFunctional, string handbookId, string linkedSearchId, string neededSearchId, BuildItems buildItems,
+            int buildCount, bool updateOfferCount)
         {
-            if (string.IsNullOrEmpty(linkedSearchId) || !linkedSearchId.Contains(":"))
+            if (!Settings.EnableSlotSearch.Value || linkedSearchId?.IndexOf(':') is not > 0)
             {
                 return true;
             }
 
-            var completionSource = new TaskCompletionSource<Result<OffersList>>();
+            var parameters = new
+            {
+                page,
+                limit,
+                sortType,
+                sortDirection = direction ? 1 : 0,
+                currency,
+                priceFrom,
+                priceTo,
+                quantityFrom,
+                quantityTo,
+                conditionFrom,
+                conditionTo,
+                oneHourExpiration,
+                removeBartering,
+                offerOwnerType,
+                onlyFunctional,
+                updateOfferCount,
+                handbookId,
+                linkedSearchId,
+                neededSearchId,
+                buildItems = buildItems?.ToDictionary(item => item.Key, item => item.Value),
+                buildCount,
+                tm = 18,
+                reload = 11
+            };
 
-            __instance.method_5(new SendRequest
+            __result = __instance.SendLegacy<OffersList>(new SendRequest
             {
                 Url = __instance._backendUrls.RagFair + "/uifixes/ragfair/find",
                 ParseInBackground = true,
-                Params = new GetOffersRequestParams<int, int, int, int, int, int, int, int, int, int, int, bool, bool, int, bool, bool, string, string, string, Dictionary<string, int>, int, int, int>(page, limit, sortType, direction ? 1 : 0, currency, priceFrom, priceTo, quantityFrom, quantityTo, conditionFrom, conditionTo, oneHourExpiration, removeBartering, offerOwnerType, onlyFunctional, updateOfferCount, handbookId, linkedSearchId, neededSearchId, buildItems, buildCount, 18, 11),
-                Retries = new byte?(1)
-            }, delegate (Result<OffersList> result)
-            {
-                completionSource.SetFromRequestResult<Result<OffersList>>(result);
+                Params = JObject.Parse(JsonSerializer.Serialize(parameters)),
+                Retries = new Il2CppSystem.Nullable<byte>(1)
             });
-
-            __result = completionSource.Task;
-
             return false;
         }
     }
 
-    // In normal flows, displaying my offers will clear filters
-    // After adding an offer, this method gets called without doing that, which would be harmless except for my linked search id
-    // But can't just force the filters to clear since you might be on the normal ragfair page
-    // So just don't do this at all unless you're on the my offers page
     public class MyOffersPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(RagFair), nameof(RagFair.FilterMyOffers));
+            return AccessTools.DeclaredMethod(typeof(RagFair), nameof(RagFair.FilterMyOffers), Type.EmptyTypes);
         }
 
         [PatchPrefix]

@@ -1,26 +1,22 @@
-using System.Collections.Generic;
+using System;
 using System.Linq;
 using System.Reflection;
-using System.Reflection.Emit;
 using EFT;
-using EFT.CameraControl;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 
 namespace UIFixes;
 
-// The following fixes are copied from Fika, and are only run if Fika isn't present (since Fika does these already)
 public static class VariableScopeFixPatches
 {
     public static void Enable()
     {
-        if (!Plugin.FikaPresent() && Settings.VariableScopeFix.Value)
+        if (Settings.VariableScopeFix.Value)
         {
             new FirearmsUpdateModsPatch().Enable();
             new FirearmsValidateScopeSmoothZoomPatch().Enable();
-            new PlayerCameraLateUpdateTranspiler().Enable();
-            new OpticRetriceUpdateTransformPatch().Enable();
+            new OpticReticleUpdateTransformPatch().Enable();
         }
     }
 
@@ -28,7 +24,7 @@ public static class VariableScopeFixPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return typeof(Firearms).GetMethod(nameof(Firearms.UpdateModsVisualControllers));
+            return AccessTools.DeclaredMethod(typeof(Firearms), nameof(Firearms.UpdateModsVisualControllers), Type.EmptyTypes);
         }
 
         [PatchPrefix]
@@ -36,9 +32,9 @@ public static class VariableScopeFixPatches
         {
             if (__instance.Player != null && !__instance.Player.IsYourPlayer)
             {
-                __instance._tacticalComboVisualControllers = [.. __instance._weaponHierarchy.GetComponentsInChildrenActiveIgnoreFirstLevel<TacticalComboVisualController>()];
-                __instance._sightModVisualControllers = [.. __instance._weaponHierarchy.GetComponentsInChildrenActiveIgnoreFirstLevel<SightModVisualControllers>()];
-                __instance._launcherViauslControllers = [.. __instance._weaponHierarchy.GetComponentsInChildrenActiveIgnoreFirstLevel<LauncherViauslController>()];
+                __instance._tacticalComboVisualControllers = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<TacticalComboVisualController>(__instance._weaponHierarchy.GetComponentsInChildrenActiveIgnoreFirstLevel<TacticalComboVisualController>().AsEnumerable().ToArray());
+                __instance._sightModVisualControllers = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<SightModVisualControllers>(__instance._weaponHierarchy.GetComponentsInChildrenActiveIgnoreFirstLevel<SightModVisualControllers>().AsEnumerable().ToArray());
+                __instance._launcherViauslControllers = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<LauncherViauslController>(__instance._weaponHierarchy.GetComponentsInChildrenActiveIgnoreFirstLevel<LauncherViauslController>().AsEnumerable().ToArray());
                 __instance._bipodViewController = __instance._weaponHierarchy.GetComponentsInChildrenActiveIgnoreFirstLevel<BipodViewController>().FirstOrDefault();
 
                 return false;
@@ -51,7 +47,7 @@ public static class VariableScopeFixPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return typeof(Firearms).GetMethod(nameof(Firearms.ValidateScopeSmoothZoomUpdate));
+            return AccessTools.DeclaredMethod(typeof(Firearms), nameof(Firearms.ValidateScopeSmoothZoomUpdate), [typeof(bool)]);
         }
 
         [PatchPrefix]
@@ -61,36 +57,13 @@ public static class VariableScopeFixPatches
         }
     }
 
-    public class PlayerCameraLateUpdateTranspiler : ModulePatch
+    public class OpticReticleUpdateTransformPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            return typeof(PlayerCameraController).GetMethod(nameof(PlayerCameraController.LateUpdate));
-        }
-
-        [PatchTranspiler]
-        public static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions)
-        {
-            List<CodeInstruction> newInstructions = [.. instructions];
-            for (int i = 11; i < newInstructions.Count; i++)
-            {
-                newInstructions[i].opcode = OpCodes.Ret;
-            }
-            return newInstructions;
-        }
-    }
-
-    public class OpticRetriceUpdateTransformPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return typeof(OpticRetrice).GetMethod(nameof(OpticRetrice.UpdateTransform));
-        }
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(
+            typeof(CrosshairOpticController), nameof(CrosshairOpticController.UpdateTransform),
+            [typeof(Vector3), typeof(Vector3), typeof(float)]);
 
         [PatchPrefix]
-        public static bool Prefix(OpticRetrice __instance, OpticSight opticSight)
-        {
-            return opticSight.ScopeData != null && opticSight.ScopeData.Reticle != null && __instance.Renderer != null;
-        }
+        public static bool Prefix(CrosshairOpticController __instance) => __instance.Renderer != null;
     }
 }

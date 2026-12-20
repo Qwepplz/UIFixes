@@ -4,6 +4,7 @@ using System.Linq;
 using EFT.InventoryLogic;
 using EFT.UI.DragAndDrop;
 using UnityEngine;
+using Grid = EFT.InventoryLogic.Grid;
 
 namespace UIFixes;
 

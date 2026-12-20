@@ -1,7 +1,7 @@
 ﻿using System.Reflection;
 using EFT.UI;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 
 namespace UIFixes;
@@ -45,7 +45,7 @@ public static class RememberRepairerPatches
         [PatchPostfix]
         public static void Postfix(RepairerParametersPanel __instance)
         {
-            __instance._conditionSlider.CG_Awake(); // like clicking >>, aka select max value
+            __instance._conditionSlider._maximumSliderValueButton.onClick.Invoke();
         }
     }
 }

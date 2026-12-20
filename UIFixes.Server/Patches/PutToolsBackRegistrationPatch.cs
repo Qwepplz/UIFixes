@@ -7,6 +7,7 @@ using SPTarkov.Reflection.Patching;
 using SPTarkov.Server.Core.Helpers.Profile;
 using SPTarkov.Server.Core.Models.Common;
 using SPTarkov.Server.Core.Models.Eft.Common;
+using SPTarkov.Server.Core.Models.Eft.Common.Tables;
 using SPTarkov.Server.Core.Models.Eft.Hideout;
 
 namespace UIFixes.Server;
@@ -25,7 +26,7 @@ public class PutToolsBackRegistrationPatch : AbstractPatch
 
     protected override MethodBase GetTargetMethod()
     {
-        return AccessTools.Method(
+        return AccessTools.DeclaredMethod(
             typeof(HideoutHelper),
             nameof(HideoutHelper.RegisterProduction),
             [typeof(PmcData), typeof(HideoutSingleProductionStartRequestData), typeof(MongoId)]);
@@ -34,46 +35,43 @@ public class PutToolsBackRegistrationPatch : AbstractPatch
     [PatchPostfix]
     public static void Postfix(PmcData pmcData, HideoutSingleProductionStartRequestData productionRequest)
     {
-        if (productionRequest.Tools == null)
+        if (productionRequest.Tools is not { Count: > 0 } requestedTools ||
+            pmcData.Hideout?.Production?.TryGetValue(productionRequest.RecipeId, out var production) != true ||
+            production.SptRequiredTools is not { Count: > 0 } storedTools)
         {
             return;
         }
 
-        var profileData = ProfileDataHelper.GetProfileData(pmcData.Id.Value);
-
-        // Items get cloned around here a lot, gotta keep them straight
-        // productionRequest.Tools: These are just ids, from the request
-        // pmcData.Hideout...SptRequiredTools: These are the tool items cloned into the hideout for the recipe
-        // pmcData.Inventory... : These are the original items in the stash that are about to be deleted
         try
         {
+            var profileData = ProfileDataHelper.GetProfileData(pmcData.Id.Value);
             bool dirty = false;
+            int storedIndex = 0;
 
-            for (int i = 0; i < productionRequest.Tools.Count; i++)
+            foreach (var requested in requestedTools)
             {
-                var tool = pmcData.Hideout.Production[productionRequest.RecipeId].SptRequiredTools[i];
-                var originalToolId = productionRequest.Tools[i].Id;
-                var originalTool = pmcData.Inventory.Items.Find(i => i.Id == originalToolId);
-
-                if (originalTool == null)
+                var original = pmcData.Inventory.Items.Find(item => item.Id == requested.Id);
+                if (original == null)
                 {
-                    Logger.Warning($"UIFixes can't find tool {originalToolId}");
                     continue;
                 }
 
-                // If the tool is in the stash itself, skip it
-                if (originalTool.ParentId == pmcData.Inventory.Stash && originalTool.SlotId == "hideout")
+                if (storedIndex >= storedTools.Count)
                 {
-                    Logger.Debug("UIFixes: Tool is in root of stash, ignoring");
+                    break;
+                }
+
+                var stored = storedTools[storedIndex++];
+                if (original.ParentId == pmcData.Inventory.Stash && original.SlotId == "hideout")
+                {
                     continue;
                 }
 
-                Logger.Debug($"UIFixes: Remembering tool at {originalTool.ParentId}:{originalTool.SlotId}");
-
-                profileData.OriginalToolLocations[tool.Id] = new Location
+                profileData.OriginalToolLocations[stored.Id] = new Location
                 {
-                    ParentId = originalTool.ParentId,
-                    SlotId = originalTool.SlotId
+                    ParentId = original.ParentId,
+                    SlotId = original.SlotId,
+                    Position = original.Location is ItemLocation position ? position with { } : null
                 };
 
                 dirty = true;

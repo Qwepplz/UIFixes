@@ -8,7 +8,7 @@ using UnityEngine.UI;
 
 namespace UIFixes;
 
-public class QuickMovePreview : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
+public class QuickMovePreview(System.IntPtr pointer) : MonoBehaviour(pointer), IPointerEnterHandler, IPointerExitHandler
 {
     private GameObject _targetBorder;
 

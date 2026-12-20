@@ -1,11 +1,13 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using EFT;
 using EFT.InventoryLogic;
 using HarmonyLib;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using JsonType;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 
 namespace UIFixes;
 
@@ -13,77 +15,75 @@ public class PutToolsBackPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod()
     {
-        return AccessTools.Method(typeof(ProfileUpdatesHandler), nameof(ProfileUpdatesHandler.ManageNewItems));
+        var target = AccessTools.DeclaredMethod(typeof(ProfileUpdatesHandler),
+            nameof(ProfileUpdatesHandler.ManageNewItems), [typeof(Il2CppReferenceArray<FlatItem>)]);
+        if (target is null || target.IsStatic || target.ReturnType != typeof(void))
+        {
+            throw new MissingMethodException("EFT.ProfileUpdatesHandler", "void ManageNewItems(Il2CppReferenceArray<FlatItem>)");
+        }
+
+        return target;
     }
 
-    // The patched method can't handle new items that aren't in stash root.
-    // Find items that are in subcontainers and handle them first - the patched method will ignore items that have a CurrentAddress
-    // This is a subset of the original method - doesn't handle slots, equipment containers, etc.
     [PatchPrefix]
-    public static void Prefix(ProfileUpdatesHandler __instance, ref FlatItem[] newItems)
+    public static void Prefix(ProfileUpdatesHandler __instance, ref Il2CppReferenceArray<FlatItem> newItems)
     {
-        if (!newItems.Any())
+        var inventory = __instance._profile.Inventory;
+        var stash = inventory?.Stash;
+        if (newItems.Length == 0 || stash == null)
         {
             return;
         }
 
-        Inventory inventory = __instance._profile.Inventory;
-        Stash stash = inventory.Stash;
-        if (inventory == null || stash == null)
+        var knownContainers = new HashSet<MongoID>(newItems.Select(item => item._id));
+        foreach (var root in new Item[] { stash, inventory.Equipment, inventory.QuestRaidItems, inventory.QuestStashItems, inventory.SortingTable })
+        {
+            if (root != null)
+            {
+                knownContainers.Add(root.Id);
+            }
+        }
+
+        foreach (var areaStash in inventory.HideoutAreaStashes.Values)
+        {
+            knownContainers.Add(areaStash.Id);
+        }
+
+        var candidates = newItems.Where(item => item.parentId.HasValue && !knownContainers.Contains(item.parentId.Value)).ToArray();
+        if (candidates.Length == 0)
         {
             return;
         }
 
-        IEnumerable<MongoID> topLevelContainerIds = [
-            inventory.Stash.Id,
-            inventory.Equipment.Id,
-            inventory.QuestRaidItems.Id,
-            inventory.QuestStashItems.Id,
-            inventory.SortingTable.Id,
-        ];
-
-        IEnumerable<MongoID> hideoutStashIds = inventory.HideoutAreaStashes.Values.Select(compoundItem => (MongoID)compoundItem.Id);
-
-        // Handled items are either in these top level containers or are nested inside each other (mods, attachments, etc)
-        var handledContainerIds = newItems.Select(i => i._id).Concat(topLevelContainerIds).Concat(hideoutStashIds);
-        var unhandledItems = newItems.Where(i => i.parentId.HasValue && !handledContainerIds.Contains(i.parentId.Value));
-
-        if (!unhandledItems.Any())
+        var handled = new HashSet<MongoID>();
+        var stashItems = stash.GetNotMergedItems().ToList();
+        var tree = __instance._itemFactory.FlatItemsToTree(new Il2CppReferenceArray<FlatItem>(candidates), true, null);
+        foreach (var flat in candidates)
         {
-            return;
-        }
-
-        // Change the parameter to remove the items handled here
-        newItems = [.. newItems.Except(unhandledItems)];
-
-        List<Item> stashItems = [.. stash.GetNotMergedItems()];
-
-        var tree = __instance._itemFactory.FlatItemsToTree([.. unhandledItems], true, null);
-        foreach (Item item in tree.Items.Values.Where(i => i.CurrentAddress == null))
-        {
-            var newItem = unhandledItems.First(i => i._id == item.Id);
-            if (newItem.parentId == null && newItem.slotId == null)
+            var parent = stashItems.FirstOrDefault(item => (MongoID)item.Id == flat.parentId.Value);
+            if (parent is not ContainerCollection container ||
+                container.GetContainer(flat.slotId) is not Grid grid ||
+                !tree.Items.TryGetValue(flat._id, out var item) || item.CurrentAddress != null)
             {
                 continue;
             }
 
-            // Assuming here that unhandled items are trying to go into containers in the stash - find that container
-            Item parent = stashItems.FirstOrDefault(i => i.Id == newItem.parentId);
-            if (parent is not ContainerCollection containerCollection ||
-                containerCollection.GetContainer(newItem.slotId) is not Grid grid)
+            var location = ItemDeserializer.CreateItemLocation<LocationInGrid>(flat.location);
+            var address = new Grid.ProtectedGridItemAddress(grid, location);
+            var operation = ItemManipulator.Add(item, address, __instance._inventoryController, false);
+            if (!operation.Succeeded)
             {
                 continue;
             }
 
-            LocationInGrid location = ItemDeserializer.CreateItemLocation<LocationInGrid>(newItem.location);
-            ItemAddress itemAddress = new Grid.ProtectedGridItemAddress(grid, location);
+            handled.Add(flat._id);
+            operation.Value.RaiseEvents(__instance._inventoryController, CommandStatus.Begin);
+            operation.Value.RaiseEvents(__instance._inventoryController, CommandStatus.Succeed);
+        }
 
-            var operation = ItemManipulator.Add(item, itemAddress, __instance._inventoryController, false);
-            if (operation.Succeeded)
-            {
-                operation.Value.RaiseEvents(__instance._inventoryController, CommandStatus.Begin);
-                operation.Value.RaiseEvents(__instance._inventoryController, CommandStatus.Succeed);
-            }
+        if (handled.Count > 0)
+        {
+            newItems = new Il2CppReferenceArray<FlatItem>(newItems.Where(item => !handled.Contains(item._id)).ToArray());
         }
     }
 }

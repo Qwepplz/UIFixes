@@ -1,9 +1,9 @@
 using System.Reflection;
 using EFT;
 using EFT.InventoryLogic;
-using EFT.UI.Matchmaker;
+using EFT.UI.UI.Matchmaker;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 
 namespace UIFixes;
 
@@ -13,13 +13,13 @@ public class FixPlayerInspectPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod()
     {
-        return AccessTools.Method(typeof(PartyInfoPanel), nameof(PartyInfoPanel.CG_method_3)); // OnViewEquipmentClick
+        return AccessTools.Method(typeof(PartyPlayerItem), nameof(PartyPlayerItem._Show_b__13_0));
     }
 
     [PatchPrefix]
-    public static bool Prefix(RaidPlayer raidPlayer)
+    public static bool Prefix(PartyPlayerItem __instance)
     {
-        var equipment = raidPlayer.PlayerVisualRepresentation.Equipment;
-        return equipment.CurrentAddress.GetOwnerOrNull() is not Player.PlayerOwnerInventoryController;
+        var equipment = __instance._raidPlayer?.PlayerVisualRepresentation?.Equipment;
+        return equipment?.CurrentAddress?.GetOwnerOrNull() is not Player.PlayerOwnerInventoryController;
     }
 }

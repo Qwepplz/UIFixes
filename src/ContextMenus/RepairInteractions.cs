@@ -11,8 +11,10 @@ using EFT.UI;
 
 namespace UIFixes;
 
-public class RepairInteractions : ContextInteractions<RepairInteractions.ERepairers>
+public sealed class RepairInteractions
 {
+    public ContextInteractions<EItemInfoButton> Menu { get; }
+
     private readonly RepairController _repairController;
     private readonly int _playerRubles;
     private readonly IEnumerable<IRepairStrategy> _repairStrategies;
@@ -20,8 +22,9 @@ public class RepairInteractions : ContextInteractions<RepairInteractions.ERepair
 
     public RepairInteractions(Item item, ItemUiContext uiContext, int playerRubles) : this([item], uiContext, playerRubles) { }
 
-    public RepairInteractions(IEnumerable<Item> items, ItemUiContext uiContext, int playerRubles) : base(uiContext)
+    public RepairInteractions(IEnumerable<Item> items, ItemUiContext uiContext, int playerRubles)
     {
+        Menu = new(uiContext);
         _repairController = uiContext.Session.RepairController;
 
         // Add empty action because otherwise it's null and it pukes on successful repair
@@ -40,6 +43,12 @@ public class RepairInteractions : ContextInteractions<RepairInteractions.ERepair
 
     private void Load()
     {
+        if (!_repairers.Any())
+        {
+            Menu.AddDynamicInteraction("UIFixesNoRepairers", "None", null, null, null, "No repairers?");
+            return;
+        }
+
         foreach (IRepairer repairer in _repairers)
         {
             double totalKitAmount = 0f;
@@ -92,13 +101,14 @@ public class RepairInteractions : ContextInteractions<RepairInteractions.ERepair
             // Multiple repair kit types with the same short name will result in dupes that throw exceptions.
             string dedupedText = text;
             int dupeCount = 1;
-            while (_dynamicInteractions.ContainsKey(dedupedText))
+            while (Menu._dynamicInteractions.ContainsKey(dedupedText))
             {
                 dupeCount++;
                 dedupedText = text + string.Format("<b><color=#C6C4B2> #{0}</color></b>", dupeCount);
             }
 
-            base.method_2(MakeInteractionId(repairer.RepairerId), dedupedText, () => this.Repair(repairer.RepairerId));
+            Menu.AddDynamicInteraction(MakeInteractionId(repairer.RepairerId), dedupedText,
+                (Il2CppSystem.Action)new Action(() => Repair(repairer.RepairerId)), null, null, null);
         }
     }
 
@@ -215,29 +225,6 @@ public class RepairInteractions : ContextInteractions<RepairInteractions.ERepair
         return SuccessfulResult.New;
     }
 
-    public override void ExecuteInteractionInternal(ERepairers interaction)
-    {
-    }
-
-    public override bool IsActive(ERepairers button)
-    {
-        return button == ERepairers.None && !_repairController.TraderRepairers.Any();
-    }
-
-    public override IResult IsInteractive(ERepairers button)
-    {
-        return new FailedResult("No repairers?", 0);
-    }
-
-    public override bool HasIcons
-    {
-        get { return false; }
-    }
-
-    public enum ERepairers
-    {
-        None
-    }
     private static string MakeInteractionId(string traderId)
     {
         return "UIFixesRepairerId:" + traderId;

@@ -1,9 +1,15 @@
-﻿using System.Reflection;
+﻿using System;
+using System.Collections;
+using System.Reflection;
+using EFT.InventoryLogic;
+using EFT.HandBook;
 using EFT.UI;
 using EFT.UI.Ragfair;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.UI;
 
 namespace UIFixes;
@@ -18,33 +24,56 @@ public static class SyncScrollPositionPatches
         new SyncOfferStashScrollPatch().Enable();
     }
 
-    private static void UpdateScrollPosition(Vector2 position)
+    private static void SynchronizeScrollRect(UIInputNode element)
     {
-        StashScrollPosition = position.y;
-    }
-
-    private static void SynchronizeScrollRect(UIInputNode element, ScrollRect scrollRect = null)
-    {
-        if (!Settings.SynchronizeStashScrolling.Value || element == null || (scrollRect ??= element.GetComponentInChildren<ScrollRect>()) == null)
+        if (!Settings.SynchronizeStashScrolling.Value)
         {
             return;
         }
 
-        scrollRect.onValueChanged.RemoveListener(UpdateScrollPosition);
-
-        scrollRect.WaitForEndOfFrame(() =>
+        var scroller = element.GetComponentInChildren<ScrollRect>();
+        if (scroller == null)
         {
-            scrollRect.verticalNormalizedPosition = StashScrollPosition;
-            scrollRect.onValueChanged.AddListener(UpdateScrollPosition);
+            return;
+        }
+
+        var listening = true;
+        var listener = (UnityAction<Vector2>)new Action<Vector2>(position =>
+        {
+            if (Settings.SynchronizeStashScrolling.Value)
+            {
+                StashScrollPosition = position.y;
+            }
         });
+
+        Il2CppSystem.Action unsubscribe = (Il2CppSystem.Action)new Action(() =>
+        {
+            listening = false;
+            if (scroller != null)
+            {
+                scroller.onValueChanged.RemoveListener(listener);
+            }
+        });
+        element.UI.AddDisposable(unsubscribe);
+        element.StartCoroutine(RestoreAfterLayout());
+
+        IEnumerator RestoreAfterLayout()
+        {
+            yield return new WaitForEndOfFrame();
+            if (listening && scroller != null && Settings.SynchronizeStashScrolling.Value)
+            {
+                scroller.verticalNormalizedPosition = StashScrollPosition;
+                scroller.onValueChanged.AddListener(listener);
+            }
+        }
     }
 
     public class SyncStashScrollPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(SimpleStashPanel), nameof(SimpleStashPanel.Show));
-        }
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(
+            typeof(SimpleStashPanel), nameof(SimpleStashPanel.Show),
+            [typeof(CompoundItem), typeof(InventoryController), typeof(ItemContext), typeof(SortingTable),
+                typeof(SimpleStashPanel.EStashSearchAvailability), typeof(InventoryController), typeof(ItemsPanel.EItemsTab)]);
 
         [PatchPostfix]
         public static void Postfix(SimpleStashPanel __instance)
@@ -55,10 +84,10 @@ public static class SyncScrollPositionPatches
 
     public class SyncOfferStashScrollPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.DeclaredMethod(typeof(AddOfferWindow), nameof(AddOfferWindow.Show));
-        }
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(
+            typeof(AddOfferWindow), nameof(AddOfferWindow.Show),
+            [typeof(InventoryController), typeof(Il2CppReferenceArray<CompoundItem>), typeof(RagFair), typeof(Handbook),
+                typeof(ItemUiContext), typeof(WeaponPreviewPool), typeof(Item)]);
 
         [PatchPostfix]
         public static void Postfix(AddOfferWindow __instance)

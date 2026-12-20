@@ -3,16 +3,24 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using ChatShared;
+using Comfort.Common;
 using EFT;
 using EFT.UI;
 using EFT.UI.Chat;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
 
 namespace UIFixes;
 
 public static class MailPatches
 {
+    private static readonly Dictionary<IntPtr, bool> PendingAttachmentRequests = [];
+    private static readonly Dictionary<IntPtr, AttachmentExpiry> ExpiringAttachments = [];
+    private static IntPtr AttachmentSession;
+    private static long NextAttachmentExpiry = long.MaxValue;
+
+    private sealed record AttachmentExpiry(UpdatableChatDialogue Dialogue, Queue<long> Deadlines, int NonExpiringCount);
     public static void Enable()
     {
         // Send read requests to the server
@@ -29,10 +37,9 @@ public static class MailPatches
 
         // Block the places that clear AttachmentsNew
         new DialogueViewSelectedPatch().Enable(); // Upon selecting a dialog
-        new MenuTaskBarPatch().Enable(); // Also upon selecting a dialog
         new SocialNetworkDisplayPatch().Enable(); // Upon receiving a message via socket
 
-        // Best effort to handle expired attachments
+        new InitializeAttachmentExpiryPatch().Enable();
         new InvokeAttachmentsChangedPatch().Enable();
         new HandleExpiredMessagesPatch().Enable();
     }
@@ -41,16 +48,18 @@ public static class MailPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(SocialNetwork), nameof(SocialNetwork.UpdateReadMessages));
+            return AccessTools.DeclaredMethod(typeof(ChatScreen), nameof(ChatScreen.DialogueSelected),
+                [typeof(UpdatableChatDialogue), typeof(DialogueView)]);
         }
 
         // Must be prefix because it fires events whose handlers will set Dialog.New to 0
         [PatchPrefix]
-        public static void Prefix(SocialNetwork __instance)
+        public static void Prefix(ChatScreen __instance)
         {
-            if (__instance.SelectedDialogue != null)
+            var social = __instance._social;
+            if (social?.SelectedDialogue != null)
             {
-                __instance.AddDialogueToReadQueue(__instance.SelectedDialogue); // Adds it to list of dialogs to be marked read when the timer goes
+                social.AddDialogueToReadQueue(social.SelectedDialogue);
             }
         }
     }
@@ -59,17 +68,22 @@ public static class MailPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(ChatScreen), nameof(ChatScreen.method_9));
+            return AccessTools.DeclaredMethod(typeof(ChatScreen), nameof(ChatScreen.Update), Type.EmptyTypes);
         }
 
         [PatchPrefix]
-        public static void Prefix(ref DateTime ____lastResponse)
+        public static void Prefix(ChatScreen __instance)
         {
-            // The target method is hardcoded to 80 seconds. Rather than try to change that, just lie to it about when it last sent
-            DateTime dateTime = ____lastResponse.AddSeconds(Settings.MailReadQueueTime.Value);
-            if (DateTimeExtensions.UtcNow > dateTime)
+            long now = DateTime.UtcNow.Ticks;
+            var threshold = __instance._lastResponse.AddSeconds(Settings.MailReadQueueTime.Value);
+            if (now > threshold.Ticks)
             {
-                ____lastResponse = new DateTime(0);
+                __instance._lastResponse = new Il2CppSystem.DateTime(0L);
+            }
+
+            if (now >= NextAttachmentExpiry && __instance._social?._session?.Pointer == AttachmentSession)
+            {
+                ExpireAttachments(now);
             }
         }
     }
@@ -100,15 +114,15 @@ public static class MailPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(MenuTaskBar __instance, KeyValuePair<UpdatableChatDialogue, DialogueChatMessage> pair, SocialNetwork ____social)
+        public static void Postfix(MenuTaskBar __instance, Il2CppSystem.Collections.Generic.KeyValuePair<UpdatableChatDialogue, DialogueChatMessage> __0)
         {
-            if (!____social.CanReadDialogue(pair.Key))
+            if (!__instance._social.CanReadDialogue(__0.Key))
             {
                 return;
             }
 
             // Normally it won't increment new if it has rewards
-            if (pair.Value.HasRewards)
+            if (__0.Value.HasRewards)
             {
                 __instance.NewMessagesCount++;
             }
@@ -123,9 +137,9 @@ public static class MailPatches
         }
 
         [PatchPrefix]
-        public static void Prefix(DialogueView __instance, DialogueChatMessage message, bool ____selected, UpdatableChatDialogue ____dialogue)
+        public static void Prefix(DialogueView __instance, DialogueChatMessage message)
         {
-            if (____selected)
+            if (__instance._selected)
             {
                 return;
             }
@@ -133,62 +147,57 @@ public static class MailPatches
             // Normally it won't increment new if it has rewards
             if (message.HasRewards)
             {
-                __instance.NewMessagesCount = ____dialogue.New;
+                __instance.NewMessagesCount = __instance._dialogue.New;
             }
         }
     }
 
     public class UpdateCountsAfterTransferPatch : ModulePatch
     {
-        private static FieldInfo DialogueViewDialogueField;
-
         protected override MethodBase GetTargetMethod()
         {
-            DialogueViewDialogueField = AccessTools.Field(typeof(DialogueView), "_dialogue");
-            return AccessTools.DeclaredMethod(typeof(TransferItemsScreen), nameof(TransferItemsScreen.Close));
+            return AccessTools.DeclaredMethod(typeof(TransferItemsScreen), nameof(TransferItemsScreen.Close), Type.EmptyTypes);
+        }
+
+        [PatchPrefix]
+        public static void Prefix(TransferItemsScreen __instance, out TransferState __state)
+        {
+            __state = null;
+            var messages = __instance._messages?.ToList();
+            var context = __instance._itemUiContext;
+            if (messages is not { Count: > 0 } || context == null)
+            {
+                return;
+            }
+
+            var dialogue = GetDialogFromMessage(messages[0], context.Session.SocialNetwork);
+            if (dialogue != null)
+            {
+                __state = new TransferState(context, dialogue);
+            }
         }
 
         [PatchPostfix]
-        public static async void Postfix(IEnumerable<DialogueChatMessage> ____messages, ItemUiContext ____itemUiContext)
+        public static async void Postfix(TransferState __state)
         {
-            if (____messages == null || !____messages.Any())
+            if (__state == null)
             {
                 return;
             }
 
-            var dialogue = GetDialogFromMessage(____messages.First(), ____itemUiContext.Session.SocialNetwork);
-            if (dialogue == null)
+            try
             {
-                return;
+                await __state.Context.ClientSession.FlushOperationQueue().AsManaged();
+                var dialogue = __state.Dialogue;
+                RefreshAttachmentCount(dialogue, __state.Context.Session, refreshAfterPending: true);
             }
-
-            // Need to flush any moves
-            await ____itemUiContext.ClientSession.FlushOperationQueue();
-
-            // count messages that no longer have rewards
-            var claimed = ____messages.Count(m => !m.DisplayRewardStatus);
-
-            // Update dialog
-            dialogue.AttachmentsNew -= claimed;
-            if (dialogue.AttachmentsNew <= 0)
+            catch (Exception exception)
             {
-                dialogue.HasMessagesWithRewards = false;
+                Logger.LogError(exception);
             }
-
-            dialogue.OnDialogueAttachmentsChanged.Invoke();
-
-            // If the chat screen is already open, I have to use UI to reach into it to update the attachment count
-            var dialoguesContainer = MonoBehaviourSingleton<CommonUI>.Instance.ChatScreen.transform.Find("DialoguesPart").GetComponent<DialoguesContainer>();
-            var dialogueViews = dialoguesContainer.GetComponentsInChildren<DialogueView>();
-            var dialogueView = dialogueViews?.FirstOrDefault(dv => DialogueViewDialogueField.GetValue(dv) == dialogue);
-            if (dialogueView != null)
-            {
-                dialogueView.NewAttachmentsMessagesCount = dialogue.AttachmentsNew;
-            }
-
-            // update menu
-            MonoBehaviourSingleton<PreloaderUI>.Instance.MenuTaskBar.SetNewMessagesCount();
         }
+
+        public record TransferState(ItemUiContext Context, UpdatableChatDialogue Dialogue);
 
         private static UpdatableChatDialogue GetDialogFromMessage(DialogueChatMessage message, SocialNetwork socialNetwork)
         {
@@ -211,164 +220,219 @@ public static class MailPatches
         }
     }
 
-    // Block places that try to clear AttachmentsNew
-    public class MenuTaskBarPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(MenuTaskBar), nameof(MenuTaskBar.DialogueSelectedHandler));
-        }
-
-        [PatchPrefix]
-        public static bool Prefix(MenuTaskBar __instance, UpdatableChatDialogue dialogue)
-        {
-            if (dialogue != null)
-            {
-                dialogue.New = 0;
-            }
-
-            __instance.SetNewMessagesCount();
-            return false;
-        }
-    }
-
     public class DialogueViewSelectedPatch : ModulePatch
     {
-        private static MethodInfo SetNewAttachmentsMessagesCountMethod;
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(
+            typeof(DialogueView), nameof(DialogueView.SelectView), [typeof(bool)]);
 
-        protected override MethodBase GetTargetMethod()
+        [PatchPostfix]
+        public static void Postfix(DialogueView __instance, bool value)
         {
-            SetNewAttachmentsMessagesCountMethod = AccessTools.Property(typeof(DialogueView), nameof(DialogueView.NewAttachmentsMessagesCount)).SetMethod;
-            return AccessTools.Method(typeof(DialogueView), nameof(DialogueView.SelectView));
-        }
-
-        // Skipping the following:
-        // ldarg.0
-        // ldc.i4.0
-        // call instance void EFT.UI.Chat.DialogueView::set_Int32_1(int32)
-        [PatchTranspiler]
-        public static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions)
-        {
-            CodeInstruction loadThisInstruction = null;
-            CodeInstruction loadZeroInstruction = null;
-
-            bool skipped = false;
-            foreach (var instruction in instructions)
+            var dialogue = __instance._dialogue;
+            if (value && dialogue != null)
             {
-                if (skipped)
-                {
-                    yield return instruction;
-                    continue;
-                }
-
-                if (instruction.IsLdarg(0))
-                {
-                    loadThisInstruction = instruction;
-                    continue;
-                }
-
-                if (loadThisInstruction != null && instruction.LoadsConstant(0))
-                {
-                    loadZeroInstruction = instruction;
-                    continue;
-                }
-
-                if (loadZeroInstruction != null && instruction.Calls(SetNewAttachmentsMessagesCountMethod))
-                {
-                    skipped = true;
-                    continue;
-                }
-
-                // Wasn't the block
-                if (loadThisInstruction != null)
-                {
-                    yield return loadThisInstruction;
-                    loadThisInstruction = null;
-                }
-
-                if (loadZeroInstruction != null)
-                {
-                    yield return loadZeroInstruction;
-                    loadZeroInstruction = null;
-                }
-
-                yield return instruction;
+                __instance.NewAttachmentsMessagesCount = dialogue.AttachmentsNew;
+                RefreshKnownAttachments(dialogue, ItemUiContext.Instance?.Session);
             }
         }
     }
 
     public class SocialNetworkDisplayPatch : ModulePatch
     {
-        private static FieldInfo AttachmentsField;
-
-        protected override MethodBase GetTargetMethod()
-        {
-            AttachmentsField = AccessTools.Field(typeof(UpdatableChatDialogue), nameof(UpdatableChatDialogue.AttachmentsNew));
-            return AccessTools.Method(typeof(SocialNetwork), nameof(SocialNetwork.DisplayMessage), [typeof(DialogueChatMessage), typeof(UpdatableChatDialogue)]);
-        }
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(
+            typeof(SocialNetwork), nameof(SocialNetwork.DisplayMessage),
+            [typeof(DialogueChatMessage), typeof(UpdatableChatDialogue)]);
 
         [PatchPostfix]
-        public static void Postfix(DialogueChatMessage message, UpdatableChatDialogue dialogue)
+        public static void Postfix(SocialNetwork __instance, DialogueChatMessage message, UpdatableChatDialogue dialogue)
         {
             if (message.HasRewards)
             {
-                dialogue.HasMessagesWithRewards = true;
+                RefreshAttachmentCount(dialogue, __instance._session, refreshAfterPending: true);
             }
         }
+    }
 
-        // Skipping the following:
-        // ldarg.2
-        // ldc.i4.0
-        // stfld int32 UpdatableChatDialogue::AttachmentsNew
-        [PatchTranspiler]
-        public static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions)
+    public class InitializeAttachmentExpiryPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(ChatScreen), nameof(ChatScreen.Show));
+
+        [PatchPrefix]
+        private static void Prefix(SocialNetwork social)
         {
-            CodeInstruction loadArgInstruction = null;
-            CodeInstruction loadZeroInstruction = null;
-
-            bool skipped = false;
-            foreach (var instruction in instructions)
+            var session = social?._session?.Pointer ?? IntPtr.Zero;
+            if (AttachmentSession != session)
             {
-                if (skipped)
-                {
-                    yield return instruction;
-                    continue;
-                }
-
-                if (instruction.IsLdarg(2))
-                {
-                    loadArgInstruction = instruction;
-                    continue;
-                }
-
-                if (loadArgInstruction != null && instruction.LoadsConstant(0))
-                {
-                    loadZeroInstruction = instruction;
-                    continue;
-                }
-
-                if (loadZeroInstruction != null && instruction.StoresField(AttachmentsField))
-                {
-                    skipped = true;
-                    continue;
-                }
-
-                // Wasn't the block
-                if (loadArgInstruction != null)
-                {
-                    yield return loadArgInstruction;
-                    loadArgInstruction = null;
-                }
-
-                if (loadZeroInstruction != null)
-                {
-                    yield return loadZeroInstruction;
-                    loadZeroInstruction = null;
-                }
-
-                yield return instruction;
+                AttachmentSession = session;
+                ExpiringAttachments.Clear();
+                NextAttachmentExpiry = long.MaxValue;
             }
         }
+
+        [PatchPostfix]
+        private static void Postfix(SocialNetwork social)
+        {
+            foreach (var dialogue in social.Dialogues)
+            {
+                RefreshKnownAttachments(dialogue, social._session);
+            }
+        }
+    }
+
+    private static void ExpireAttachments(long now)
+    {
+        foreach (var (key, expiry) in ExpiringAttachments.ToArray())
+        {
+            if (expiry.Deadlines.Peek() > now)
+            {
+                continue;
+            }
+
+            while (expiry.Deadlines.TryPeek(out var deadline) && deadline <= now)
+            {
+                expiry.Deadlines.Dequeue();
+            }
+
+            if (expiry.Deadlines.Count == 0)
+            {
+                ExpiringAttachments.Remove(key);
+            }
+
+            int remaining = expiry.NonExpiringCount + expiry.Deadlines.Count;
+            ApplyAttachmentCount(expiry.Dialogue, Math.Min(expiry.Dialogue.AttachmentsNew, remaining));
+        }
+
+        UpdateNextAttachmentExpiry();
+        RefreshMenuCounts();
+    }
+
+    private static void UpdateNextAttachmentExpiry()
+    {
+        NextAttachmentExpiry = ExpiringAttachments.Count == 0
+            ? long.MaxValue
+            : ExpiringAttachments.Values.Min(expiry => expiry.Deadlines.Peek());
+    }
+
+    private static void RefreshKnownAttachments(UpdatableChatDialogue dialogue, ISocial session)
+    {
+        if (dialogue.HasMessagesWithRewards || dialogue.AttachmentsNew > 0)
+        {
+            RefreshAttachmentCount(dialogue, session);
+        }
+    }
+
+    private static void RefreshAttachmentCount(UpdatableChatDialogue dialogue, ISocial session, bool refreshAfterPending = false)
+    {
+        if (session == null)
+        {
+            return;
+        }
+
+        var key = dialogue.Pointer;
+        if (PendingAttachmentRequests.TryGetValue(key, out bool refreshAgain))
+        {
+            if (refreshAfterPending && !refreshAgain)
+            {
+                PendingAttachmentRequests[key] = true;
+            }
+
+            return;
+        }
+
+        PendingAttachmentRequests.Add(key, false);
+        try
+        {
+            session.AllAttachmentsFromDialog(dialogue._id,
+                (Callback<ChatMessagesList>)new Action<Result<ChatMessagesList>>(result =>
+                {
+                    if (MainThread.IsCurrent)
+                    {
+                        ApplyAttachmentResponse(result);
+                    }
+                    else
+                    {
+                        MainThread.Post(() => ApplyAttachmentResponse(result));
+                    }
+                }));
+        }
+        catch (Exception exception)
+        {
+            PendingAttachmentRequests.Remove(key);
+            Plugin.Instance.Logger.LogError(exception);
+        }
+
+        void ApplyAttachmentResponse(Result<ChatMessagesList> result)
+        {
+            if (PendingAttachmentRequests.Remove(key, out bool refreshAgain) && refreshAgain)
+            {
+                RefreshAttachmentCount(dialogue, session);
+                return;
+            }
+
+            if (result?.Succeed != true || result.Value?.messages == null)
+            {
+                return;
+            }
+
+            long now = DateTime.UtcNow.Ticks;
+            int nonExpiringCount = 0;
+            var deadlines = new List<long>();
+            foreach (var message in result.Value.messages)
+            {
+                if (!message.HasRewards || !message.DisplayRewardStatus)
+                {
+                    continue;
+                }
+
+                if (message.MaxStorageTime <= 0)
+                {
+                    nonExpiringCount++;
+                }
+                else if (message.ExpirationTime.Ticks > now)
+                {
+                    deadlines.Add(message.ExpirationTime.Ticks);
+                }
+            }
+
+            if (session.Pointer == AttachmentSession)
+            {
+                if (deadlines.Count > 0)
+                {
+                    deadlines.Sort();
+                    ExpiringAttachments[key] = new AttachmentExpiry(dialogue, new Queue<long>(deadlines), nonExpiringCount);
+                }
+                else
+                {
+                    ExpiringAttachments.Remove(key);
+                }
+
+                UpdateNextAttachmentExpiry();
+            }
+
+            ApplyAttachmentCount(dialogue, nonExpiringCount + deadlines.Count);
+            RefreshMenuCounts();
+        }
+    }
+
+    private static void ApplyAttachmentCount(UpdatableChatDialogue dialogue, int count)
+    {
+        bool countChanged = dialogue.AttachmentsNew != count;
+        bool hasRewards = count > 0;
+        dialogue.AttachmentsNew = count;
+        if (dialogue.HasMessagesWithRewards != hasRewards)
+        {
+            dialogue.HasMessagesWithRewards = hasRewards;
+        }
+        else if (countChanged)
+        {
+            dialogue.OnDialogueAttachmentsChanged.Invoke();
+        }
+    }
+
+    private static void RefreshMenuCounts()
+    {
+        MonoBehaviourSingleton<PreloaderUI>.Instance?.MenuTaskBar?.SetNewMessagesCount();
     }
 
     // Normally this event is invoked when HasMessagesWithRewards changes - but it should be invoked on first load, because 
@@ -377,7 +441,9 @@ public static class MailPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(UpdatableChatDialogue), nameof(UpdatableChatDialogue.CG_UpdateDialogMessages));
+            return AccessTools.DeclaredMethod(
+                typeof(UpdatableChatDialogue), nameof(UpdatableChatDialogue._UpdateDialogMessages_b__43_0),
+                [typeof(Comfort.Common.Result<ChatMessagesList>)]);
         }
 
         [PatchPrefix]
@@ -392,6 +458,7 @@ public static class MailPatches
             if (!__state && __instance.MessagesLoaded) // if this is first load and it was successful
             {
                 __instance.OnDialogueAttachmentsChanged.Invoke();
+                RefreshKnownAttachments(__instance, ItemUiContext.Instance?.Session);
             }
         }
     }
@@ -403,23 +470,13 @@ public static class MailPatches
             return AccessTools.Method(typeof(DialogueView), nameof(DialogueView.Show));
         }
 
-        // AttachmentsNew is only sent in intial load all dialogs request, and may included expired messages
-        // HasMessagesWithRewards is sent when fetching specific dialog and is accurate due to server cleanup
-        // Problem here is I only decrement AttachmentsNew when you transfer items
-        // When you load a dialog it doesn't update AttachmentsNew, and with pagination I can't tell if there are more messages that have attachments
-        // Can handle the 0 attachments case because HasMessagesWithRewards will be false, so in that case can set AttachmentsNew to 0
-        // Leaves problematic case of HasMessagesWithRewards = true, but some have expired since the server cleaned up, so count will be off
         [PatchPostfix]
-        public static void Postfix(DialogueView __instance, UpdatableChatDialogue ____dialogue)
+        public static void Postfix(DialogueView __instance)
         {
-            __instance.R().UI.AddDisposable(____dialogue.OnDialogueAttachmentsChanged.Bind(() =>
+            var dialogue = __instance._dialogue;
+            __instance.UI.BindEvent(dialogue.OnDialogueAttachmentsChanged, new Action(() =>
             {
-                if (____dialogue.MessagesLoaded && !____dialogue.HasMessagesWithRewards && ____dialogue.AttachmentsNew > 0)
-                {
-                    ____dialogue.AttachmentsNew = 0;
-                    __instance.NewAttachmentsMessagesCount = 0;
-                    MonoBehaviourSingleton<PreloaderUI>.Instance.MenuTaskBar.SetNewMessagesCount();
-                }
+                __instance.NewAttachmentsMessagesCount = dialogue.AttachmentsNew;
             }));
         }
     }

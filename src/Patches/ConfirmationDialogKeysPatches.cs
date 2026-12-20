@@ -1,9 +1,14 @@
-﻿using System.Reflection;
+﻿using System;
+using System.Reflection;
+using EFT.HandBook;
+using EFT.InventoryLogic;
 using EFT.UI;
+using EFT.UI.Insurance;
 using EFT.UI.Ragfair;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.UI;
 
 namespace UIFixes;
@@ -14,7 +19,7 @@ public static class ConfirmDialogKeysPatches
     {
         new DialogWindowPatch().Enable();
         new ItemUiContextWindowPatch().Enable();
-        new ErrorScreenPatch().Enable();
+        ErrorScreenKeysPatch.EnableInput();
         new AddOfferPatch().Enable();
 
         new ClickOutPatch().Enable();
@@ -23,217 +28,172 @@ public static class ConfirmDialogKeysPatches
         new ClickOutErrorScreenPatch().Enable();
     }
 
-    // Close dialogs with enter/space
-    // Note that this patch generates a warning from harmony, but it appears to be ok. Not sure how else to do this.
+    private static bool ConfirmPressed()
+    {
+        return !Plugin.TextboxActive() &&
+            (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKeyDown(KeyCode.Space));
+    }
+
+    private static MethodInfo Target<T>(string name, Type resultType, params Type[] parameterTypes)
+    {
+        var result = AccessTools.DeclaredMethod(typeof(T), name, parameterTypes);
+        if (result is null || result.IsStatic || result.ReturnType != resultType)
+        {
+            throw new MissingMethodException(typeof(T).FullName, name);
+        }
+
+        return result;
+    }
+
     public class DialogWindowPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(R.DialogWindow.Type, "Update");
-        }
+        protected override MethodBase GetTargetMethod() =>
+            Target<DialogWindow<DialogWindowContext>>(nameof(DialogWindow<DialogWindowContext>.Update), typeof(void));
 
         [PatchPostfix]
-        public static void Postfix(object __instance, bool ____availableToAccept)
+        public static void Postfix(DialogWindow<DialogWindowContext> __instance)
         {
-            var instance = new R.DialogWindow(__instance);
-
-            // Special case for StashSearchWindow
-            if (__instance is StashSearchWindow)
+            if (__instance._availableToAccept && (object)__instance is not StashSearchWindow && ConfirmPressed())
             {
-                return;
-            }
-
-            if (!____availableToAccept)
-            {
-                return;
-            }
-
-            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKeyDown(KeyCode.Space))
-            {
-                instance.Accept();
-                return;
+                __instance.Accept();
             }
         }
     }
 
-    // Close dialogs with enter/space
     public class ItemUiContextWindowPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(ItemUiContext), nameof(ItemUiContext.Update));
-        }
+        protected override MethodBase GetTargetMethod() => Target<ItemUiContext>(nameof(ItemUiContext.Update), typeof(void));
 
         [PatchPostfix]
-        public static void Postfix(ItemUiContext __instance, SplitDialog ____splitDialog)
+        public static void Postfix(ItemUiContext __instance)
         {
-            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKeyDown(KeyCode.Space))
-            {
-                if (____splitDialog != null && ____splitDialog.gameObject.activeSelf)
-                {
-                    ____splitDialog.Accept();
-                    return;
-                }
-
-                if (__instance.ItemsListWindow.isActiveAndEnabled)
-                {
-                    __instance.ItemsListWindow.Close();
-                    return;
-                }
-            }
-        }
-    }
-
-    // Close dialogs with enter/space
-    public class ErrorScreenPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(ErrorScreen), nameof(ErrorScreen.Update));
-        }
-
-        [PatchPostfix]
-        public static void Postfix(ErrorScreen __instance)
-        {
-            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKeyDown(KeyCode.Space))
-            {
-                __instance.CloseSilent();
-            }
-        }
-    }
-
-    // Complete add offer dialog with enter/space
-    public class AddOfferPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(AddOfferWindow), nameof(AddOfferWindow.Update));
-        }
-
-        [PatchPostfix]
-        public static void Postfix(AddOfferWindow __instance, InteractableElement ____addOfferButton)
-        {
-            if (!____addOfferButton.isActiveAndEnabled || !____addOfferButton.Interactable)
+            if (!ConfirmPressed())
             {
                 return;
             }
 
-            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKeyDown(KeyCode.Space))
+            var split = __instance._splitDialog;
+            if (split != null && split.gameObject.activeSelf)
+            {
+                split.Accept();
+            }
+            else if (__instance.ItemsListWindow != null && __instance.ItemsListWindow.isActiveAndEnabled)
+            {
+                __instance.ItemsListWindow.Close();
+            }
+        }
+    }
+
+    public class AddOfferPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod() => Target<AddOfferWindow>(nameof(AddOfferWindow.Update), typeof(void));
+
+        [PatchPostfix]
+        public static void Postfix(AddOfferWindow __instance)
+        {
+            var addButton = __instance._addOfferButton;
+            if (addButton.isActiveAndEnabled && addButton.Interactable && ConfirmPressed())
             {
                 __instance.AddOffer();
             }
         }
     }
 
-    // Close modal dialogs by clicking outside them
     public class ClickOutPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.DeclaredMethod(typeof(MessageWindow), nameof(MessageWindow.Show));
-        }
+        protected override MethodBase GetTargetMethod() => Target<MessageWindow>(
+            nameof(MessageWindow.Show), typeof(DialogWindowContext), typeof(string), typeof(string),
+            typeof(bool), typeof(float), typeof(bool), typeof(bool));
 
         [PatchPostfix]
         public static void Postfix(MessageWindow __instance)
         {
-            if (!Settings.ClickOutOfDialogs.Value)
+            if (Settings.ClickOutOfDialogs.Value)
             {
-                return;
-            }
-
-            // Note the space after firewall, because unity doesn't trim names and BSG is incompetent.
-            // Also for some reason some MessageWindows have a Window child and some don't.
-            Transform firewall = __instance.transform.Find("Firewall ") ?? __instance.transform.Find("Window/Firewall ");
-            Button button = firewall?.gameObject.GetOrAddComponent<Button>();
-            if (button != null)
-            {
-                button.transition = Selectable.Transition.None;
-                button.onClick.AddListener(__instance.Close);
-                __instance.R().UI.AddDisposable(button.onClick.RemoveAllListeners);
+                var background = __instance.transform.Find("Firewall ") ?? __instance.transform.Find("Window/Firewall ");
+                AttachClickOut(background, __instance.UI, __instance.Close);
             }
         }
     }
 
-    // Close modal dialogs by clicking outside them
     public class ClickOutSplitDialogPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            // Using UpdateAcceptSubscription because there's 2 Show(), and they have 10+ args and f that
-            return AccessTools.Method(typeof(SplitDialog), nameof(SplitDialog.UpdateAcceptSubscription));
-        }
+        protected override MethodBase GetTargetMethod() => Target<SplitDialog>(nameof(SplitDialog.Awake), typeof(void));
 
         [PatchPostfix]
         public static void Postfix(SplitDialog __instance)
         {
-            if (!Settings.ClickOutOfDialogs.Value)
+            var background = ClickSurface(__instance.transform.Find("Background"));
+            if (background != null)
             {
-                return;
-            }
-
-            Button button = __instance.transform.Find("Background")?.gameObject.GetOrAddComponent<Button>();
-            if (button != null)
-            {
-                button.transition = Selectable.Transition.None;
-                button.onClick.RemoveAllListeners(); // There's no disposable here so keeping the listener count down
-                button.onClick.AddListener(__instance.CG_Awake);
+                background.onClick.AddListener((UnityAction)new Action(() =>
+                {
+                    if (Settings.ClickOutOfDialogs.Value)
+                    {
+                        __instance._closeButton.onClick.Invoke();
+                    }
+                }));
             }
         }
     }
 
-    // Close modal dialogs by clicking outside them
     public class ClickOutItemsListPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(ItemsListWindow), nameof(ItemsListWindow.Show));
-        }
+        protected override MethodBase GetTargetMethod() => Target<ItemsListWindow>(nameof(ItemsListWindow.Show), typeof(void),
+            typeof(Il2CppSystem.Collections.Generic.IEnumerable<Item>), typeof(Handbook),
+            typeof(InventoryController), typeof(ItemUiContext), typeof(InsuranceCompany));
 
         [PatchPostfix]
         public static void Postfix(ItemsListWindow __instance)
         {
-            if (!Settings.ClickOutOfDialogs.Value)
+            if (Settings.ClickOutOfDialogs.Value)
             {
-                return;
-            }
-
-            // Note the space after firewall, because unity doesn't trim names and BSG is incompetent
-            Transform firewall = __instance.transform.Find("Firewall ");
-            Button button = firewall?.gameObject.GetOrAddComponent<Button>();
-            if (button != null)
-            {
-                button.transition = Selectable.Transition.None;
-                button.onClick.AddListener(__instance.Close);
-                __instance.R().UI.AddDisposable(button.onClick.RemoveAllListeners);
+                AttachClickOut(__instance.transform.Find("Firewall "), __instance.UI, __instance.Close);
             }
         }
     }
 
-    // Close modal dialogs by clicking outside them
     public class ClickOutErrorScreenPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.DeclaredMethod(typeof(ErrorScreen), nameof(ErrorScreen.Show));
-        }
+        protected override MethodBase GetTargetMethod() => Target<ErrorScreen>(nameof(ErrorScreen.Show), typeof(ErrorWindowContext),
+            typeof(string), typeof(string), typeof(float), typeof(ErrorScreen.EButtonType), typeof(bool));
 
         [PatchPostfix]
         public static void Postfix(ErrorScreen __instance)
         {
-            if (!Settings.ClickOutOfDialogs.Value)
+            if (Settings.ClickOutOfDialogs.Value)
             {
-                return;
+                AttachClickOut(__instance.transform.Find("Firewall "), __instance.UI, __instance.CloseSilent);
             }
+        }
+    }
 
-            // Note the space after firewall, because unity doesn't trim names and BSG is incompetent
-            Transform firewall = __instance.transform.Find("Firewall ");
-            Button button = firewall?.gameObject.GetOrAddComponent<Button>();
-            if (button != null)
-            {
-                button.transition = Selectable.Transition.None;
-                button.onClick.AddListener(__instance.CloseSilent);
-                __instance.R().UI.AddDisposable(button.onClick.RemoveAllListeners);
-            }
+    private static Button ClickSurface(Transform background)
+    {
+        if (background == null)
+        {
+            return null;
+        }
+
+        var button = background.GetComponent<Button>();
+        if (button == null)
+        {
+            button = background.gameObject.AddComponent<Button>();
+        }
+
+        button.transition = Selectable.Transition.None;
+        return button;
+    }
+
+    private static void AttachClickOut(Transform background, UIParent lifetime, Action close)
+    {
+        var button = ClickSurface(background);
+        if (button != null)
+        {
+            var listener = (UnityAction)close;
+            button.onClick.AddListener(listener);
+            Il2CppSystem.Action unsubscribe = (Il2CppSystem.Action)new Action(() => button.onClick.RemoveListener(listener));
+            lifetime.AddDisposable(unsubscribe);
         }
     }
 }

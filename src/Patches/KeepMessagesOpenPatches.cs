@@ -1,10 +1,12 @@
 ﻿using System.Reflection;
+using ChatShared;
 using EFT;
 using EFT.UI;
 using EFT.UI.Chat;
 using EFT.UI.Screens;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using SPTushonka.Reflection.Patching;
 
 namespace UIFixes;
 
@@ -22,7 +24,8 @@ public static class KeepMessagesOpenPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(ChatScreen), nameof(ChatScreen.ProcessRewards));
+            return AccessTools.DeclaredMethod(
+                typeof(ChatScreen), nameof(ChatScreen.ProcessRewards), [typeof(Il2CppReferenceArray<DialogueChatMessage>)]);
         }
 
         [PatchPostfix]
@@ -39,7 +42,8 @@ public static class KeepMessagesOpenPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(MainMenuShowOperation), nameof(MainMenuShowOperation.ScreenChangeHandler));
+            return AccessTools.DeclaredMethod(
+                typeof(MainMenuShowOperation), nameof(MainMenuShowOperation.ScreenChangeHandler), [typeof(EEftScreenType)]);
         }
 
         [PatchPostfix]

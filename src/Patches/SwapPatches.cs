@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Threading.Tasks;
 using Comfort.Common;
 using Diz.LanguageExtensions;
 using EFT;
@@ -10,9 +9,11 @@ using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
-using SPT.Reflection.Patching;
-using SPT.Reflection.Utils;
+using SPTushonka.Reflection.Patching;
+using SPTushonka.Reflection.Utils;
 using UnityEngine;
+using Grid = EFT.InventoryLogic.Grid;
+using Il2CppTask = Il2CppSystem.Threading.Tasks.Task;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using static EFT.Player;
@@ -27,9 +28,7 @@ public static class SwapPatches
     // Whether it's being called from the "check every slot" loop
     private static bool InHighlight = false;
 
-    // Whether it's been called already in this GridView.AcceptItem stack. Needed to enforce we only check once
-    private static bool InAcceptItem = false;
-    private static bool CalledInAcceptItem = false;
+    private static readonly List<AcceptItemState> ActiveAccepts = [];
 
     // The most recent CheckItemFilter result - needed to differentiate "No room" from incompatible
     private static string LastCheckItemFilterId;
@@ -53,7 +52,7 @@ public static class SwapPatches
         // Grids
         new GridViewAcceptItemPatch().Enable();
         new GridViewCanAcceptSwapPatch().Enable();
-        new GridViewForceTrickTargetPatch().Enable();
+        new GridViewForceSwapTargetPatch().Enable();
 
         // Slots
         new SlotCanAcceptSwapPatch().Enable();
@@ -162,7 +161,7 @@ public static class SwapPatches
         return false;
     }
 
-    private static bool IsForceSwapPressed()
+    internal static bool IsForceSwapPressed()
     {
         return Settings.ForceSwapModifier.Value switch
         {
@@ -223,20 +222,17 @@ public static class SwapPatches
 
         [PatchPostfix]
         public static void Postfix(
-            DraggedItemView __instance,
-            IContainerView ____currentContainerUnderCursor,
-            ItemContext ____currentTargetItemContext,
-            ItemUiContext ____uiContext)
+            DraggedItemView __instance)
         {
             if (DidForceSwapChange())
             {
-                ____uiContext.CheckCompatibleItems(); // Rerun highlighting
-                if (____currentContainerUnderCursor != null)
+                __instance._uiContext.CheckCompatibleItems(); // Rerun highlighting
+                if (__instance._currentContainerUnderCursor != null)
                 {
                     // Clear tooltip since the following won't
-                    ____uiContext.Tooltip.Close();
-                    ____currentContainerUnderCursor.HighlightItemViewPosition(__instance.ItemContext, ____currentTargetItemContext, false);
-                    UpdateSwapHighlight(__instance, ____currentContainerUnderCursor, ____currentTargetItemContext);
+                    __instance._uiContext.Tooltip.Close();
+                    __instance._currentContainerUnderCursor.HighlightItemViewPosition(__instance.ItemContext, __instance._currentTargetItemContext, false);
+                    UpdateSwapHighlight(__instance, __instance._currentContainerUnderCursor, __instance._currentTargetItemContext);
                 }
             }
         }
@@ -254,15 +250,12 @@ public static class SwapPatches
         public static void Prefix(
             DraggedItemView __instance,
             IContainerView containerUnderCursor,
-            ItemContext itemUnderCursor,
-            IContainerView ____currentContainerUnderCursor,
-            ItemContext ____currentTargetItemContext,
-            LocationInGrid ____currentLocationInGrid)
+            ItemContext itemUnderCursor)
         {
             // Copy logic to avoid running unless pointer location changes
             GridView gridView = containerUnderCursor as GridView;
             LocationInGrid locationInGrid = gridView != null ? gridView.CalculateItemLocation(__instance.ItemContext) : null;
-            if (containerUnderCursor == ____currentContainerUnderCursor && itemUnderCursor == ____currentTargetItemContext && locationInGrid == ____currentLocationInGrid)
+            if (containerUnderCursor == __instance._currentContainerUnderCursor && itemUnderCursor == __instance._currentTargetItemContext && locationInGrid == __instance._currentLocationInGrid)
             {
                 return;
             }
@@ -369,44 +362,87 @@ public static class SwapPatches
         return panel;
     }
 
-    public class GridViewAcceptItemPatch : ModulePatch
+    private sealed class AcceptItemState(IntPtr grid)
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(GridView), nameof(GridView.AcceptItem));
-        }
+        public IntPtr Grid { get; } = grid;
+        public bool SwapChecked { get; set; }
+        public Il2CppTask Task { get; set; }
+    }
 
-        [PatchPrefix]
-        public static void Prefix()
+    private static AcceptItemState GetAcceptItemState(GridView view)
+    {
+        var grid = view.Pointer;
+        lock (ActiveAccepts)
         {
-            InAcceptItem = true;
-            CalledInAcceptItem = false;
-        }
-
-        [PatchPostfix]
-        public static async void Postfix(Task __result)
-        {
-            await __result;
-            InAcceptItem = false;
+            return ActiveAccepts.FindLast(state => state.Grid == grid && state.Task?.IsCompleted != true);
         }
     }
 
-    // If force swap is pressed, forcing this method to return null will trick AcceptItem to not run its special handling of ammo
-    public class GridViewForceTrickTargetPatch : ModulePatch
+    private static void RemoveAcceptItemState(AcceptItemState state)
     {
-        protected override MethodBase GetTargetMethod()
+        lock (ActiveAccepts)
         {
-            return AccessTools.Method(typeof(GridView), nameof(GridView.GetTargetItem));
+            ActiveAccepts.Remove(state);
+        }
+    }
+
+    public class GridViewAcceptItemPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(GridView), nameof(GridView.AcceptItem), [typeof(DragItemContext), typeof(ItemContext)]);
+
+        [PatchPrefix]
+        private static void Prefix(GridView __instance, out AcceptItemState __state)
+        {
+            __state = new AcceptItemState(__instance.Pointer);
+            lock (ActiveAccepts)
+            {
+                ActiveAccepts.Add(__state);
+            }
         }
 
         [PatchPostfix]
-        public static void Postfix(ref Item __result)
+        private static void Postfix(Il2CppTask __result, AcceptItemState __state)
         {
-            var force = IsForceSwapPressed();
-            if (InAcceptItem && force)
+            if (__result == null || __result.IsCompleted)
             {
-                __result = null;
+                RemoveAcceptItemState(__state);
+                return;
             }
+
+            __state.Task = __result;
+            _ = __result.ContinueWith(_ => RemoveAcceptItemState(__state));
+        }
+
+        [PatchFinalizer]
+        private static void Finalizer(Exception __exception, AcceptItemState __state)
+        {
+            if (__exception != null)
+            {
+                RemoveAcceptItemState(__state);
+            }
+        }
+    }
+
+    public class GridViewForceSwapTargetPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(GridView), nameof(GridView.AcceptItem), [typeof(DragItemContext), typeof(ItemContext)]);
+
+        [PatchPrefix]
+        [HarmonyPriority(Priority.Last)]
+        public static void Prefix(ref ItemContext targetItemContext)
+        {
+            if (targetItemContext?.Searched != true || targetItemContext.Item == null || !IsForceSwapPressed())
+            {
+                return;
+            }
+
+            targetItemContext = new DefaultItemContext(targetItemContext.Item, targetItemContext.ViewType)
+            {
+                Searched = false,
+                Source = targetItemContext.Source
+            };
         }
     }
 
@@ -466,13 +502,11 @@ public static class SwapPatches
             DragItemContext itemContext,
             ItemContext targetItemContext,
             ref OperationResult operation,
-            ref bool __result,
-            Dictionary<string, ItemView> ___ItemViews,
-            ItemController ____itemController)
+            ref bool __result)
         {
             if (IsForceSwapPressed())
             {
-                __result = CanSwap(__instance, itemContext, targetItemContext, ____itemController, ref operation, ___ItemViews, true);
+                __result = CanSwap(__instance, itemContext, targetItemContext, __instance._itemController, ref operation, __instance.ItemViews, true);
                 return false;
             }
 
@@ -485,29 +519,28 @@ public static class SwapPatches
             DragItemContext itemContext,
             ItemContext targetItemContext,
             ref OperationResult operation,
-            ref bool __result,
-            Dictionary<string, ItemView> ___ItemViews,
-            ItemController ____itemController)
+            ref bool __result)
         {
             // Unsure if this runs when the prefix returns false, so only do anything if !force
-            if (!IsForceSwapPressed() && CanSwap(__instance, itemContext, targetItemContext, ____itemController, ref operation, ___ItemViews, false))
+            if (!IsForceSwapPressed() && CanSwap(__instance, itemContext, targetItemContext, __instance._itemController, ref operation, __instance.ItemViews, false))
             {
                 __result = true;
             }
         }
 
-        private static bool CanSwap(GridView gridView, DragItemContext itemContext, ItemContext targetItemContext, ItemController itemController, ref OperationResult operation, Dictionary<string, ItemView> itemViews, bool prefix)
+        private static bool CanSwap(GridView gridView, DragItemContext itemContext, ItemContext targetItemContext, ItemController itemController, ref OperationResult operation, Il2CppSystem.Collections.Generic.Dictionary<string, ItemView> itemViews, bool prefix)
         {
             // BSG's "move entire stacks" code loops inside AcceptItem - don't want this method to run on 2nd+ calls. Swap only happens
             // on the first. This still works fine with multi-select since that calls AcceptItem per item 
-            if (InAcceptItem)
+            var acceptItem = GetAcceptItemState(gridView);
+            if (acceptItem != null)
             {
-                if (CalledInAcceptItem)
+                if (acceptItem.SwapChecked)
                 {
                     return false;
                 }
 
-                CalledInAcceptItem = true;
+                acceptItem.SwapChecked = true;
             }
 
             if (!ValidPrerequisites(itemContext, targetItemContext?.Item, operation, prefix))
@@ -874,27 +907,38 @@ public static class SwapPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(ItemFilterExtension), nameof(ItemFilterExtension.CheckItemFilter));
+            return AccessTools.DeclaredMethod(typeof(ItemFilterExtension), nameof(ItemFilterExtension.CheckItem),
+                [typeof(Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<ItemFilter>), typeof(Item), typeof(bool)]);
         }
 
         [PatchPostfix]
-        public static void Postfix(Item item, ref bool __result)
+        public static void Postfix(Item item, bool checkOnlyExclusive, bool __result)
         {
+            if (checkOnlyExclusive)
+            {
+                return;
+            }
+
             LastCheckItemFilterId = item.Id;
             LastCheckItemFilterResult = __result;
         }
     }
 
     // Since 3.9 EFT handles slots in addition to containers here, they get the wrong error
+    internal static MethodInfo ResolveContainerPlacement() => AccessTools.DeclaredMethod(
+        typeof(ItemManipulator.__c__DisplayClass27_0),
+        nameof(ItemManipulator.__c__DisplayClass27_0.Method_Internal_OperationResult_1_IItemOperationResult_IEnumerable_1_IContainer_PDM_0),
+        [typeof(Il2CppSystem.Collections.Generic.IEnumerable<IContainer>)]);
+
     public class FixNoGridErrorPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(ItemManipulator.CG_QuickFindAppropriatePlace), nameof(ItemManipulator.CG_QuickFindAppropriatePlace.method_1));
+            return ResolveContainerPlacement();
         }
 
         [PatchPostfix]
-        public static void Postfix(ItemManipulator.CG_QuickFindAppropriatePlace __instance, IEnumerable<IContainer> containersToPut, ref OperationResult<IItemOperationResult> __result)
+        public static void Postfix(ItemManipulator.__c__DisplayClass27_0 __instance, Il2CppSystem.Collections.Generic.IEnumerable<IContainer> containersToPut, ref OperationResult<IItemOperationResult> __result)
         {
             if (!containersToPut.Any(c => c is Grid) && __result.Error == __instance.noSpaceError)
             {

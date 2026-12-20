@@ -3,12 +3,19 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
+using EFT;
+using EFT.Achievements;
+using EFT.HealthSystem;
+using EFT.Prestige;
+using EFT.Quests;
 using EFT.InputSystem;
 using EFT.InventoryLogic;
 using EFT.UI;
 using HarmonyLib;
-using SPT.Reflection.Patching;
-using SPT.Reflection.Utils;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
+using SPTushonka.Reflection.Utils;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -16,12 +23,16 @@ namespace UIFixes;
 
 public static class WindowPatches
 {
+    private static InventoryScreen PendingInventoryRestore;
+    private static int InventoryOpenVersion;
+
     public static void Enable()
     {
         new WindowOpenPatch(nameof(ItemUiContext.Inspect)).Enable();
         new WindowOpenPatch(nameof(ItemUiContext.OpenItem)).Enable(); // grids
         new WindowClosePatch().Enable();
 
+        new InventoryOpenPatch().Enable();
         new InventoryShowPatch().Enable();
         new InventoryClosePatch().Enable();
 
@@ -44,9 +55,9 @@ public static class WindowPatches
         }
 
         [PatchPostfix]
-        public static void Postfix(List<ItemUiContext.WindowData> ____windows)
+        public static void Postfix(ItemUiContext __instance)
         {
-            if (____windows.LastOrDefault() is ItemUiContext.WindowData windowData)
+            if (__instance._windows.LastOrDefault() is ItemUiContext.WindowData windowData)
             {
                 WindowManager.Instance.OnOpen(windowData);
             }
@@ -67,35 +78,80 @@ public static class WindowPatches
         }
     }
 
-    public class InventoryShowPatch : ModulePatch
+    public class InventoryOpenPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.DeclaredMethod(typeof(InventoryScreen), nameof(InventoryScreen.ShowWithTab));
-        }
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(InventoryScreen), nameof(InventoryScreen.Show),
+                [typeof(IHealthController), typeof(InventoryController), typeof(QuestController),
+                    typeof(AchievementsController), typeof(PrestigeController), typeof(CompoundItem),
+                    typeof(EInventoryTab), typeof(IEftSession), typeof(ItemContext), typeof(bool)]);
 
-        // The actual work of showing the inventory is in a coroutine that runs ShowWithTab, so wrap it and run after
-        [PatchPostfix]
-        public static void Postfix(ref IEnumerator __result, ItemContext ____itemContext)
+        [PatchPrefix]
+        public static void Prefix(InventoryScreen __instance)
         {
-            // Only restore windows out of raid
+            InventoryOpenVersion++;
+            PendingInventoryRestore = null;
             if (Plugin.InRaid())
             {
                 WindowManager.Instance.Clear();
                 return;
             }
 
-            __result = PostfixEnumerator(__result, ____itemContext);
+            PendingInventoryRestore = __instance;
         }
+    }
 
-        private static IEnumerator PostfixEnumerator(IEnumerator enumerator, ItemContext itemContext)
+    public class InventoryShowPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(InventoryScreen), nameof(InventoryScreen.TrySwitchTab), [typeof(EInventoryTab)]);
+
+        [PatchPostfix]
+        public static void Postfix(InventoryScreen __instance, Il2CppSystem.Threading.Tasks.Task __result)
         {
-            while (enumerator.MoveNext())
+            if (PendingInventoryRestore != __instance)
             {
-                yield return enumerator.Current;
+                return;
             }
 
-            WindowManager.Instance.RestoreWindows(itemContext);
+            PendingInventoryRestore = null;
+            var itemContext = __instance._itemContext;
+            if (__result != null && itemContext != null)
+            {
+                _ = RestoreAfterTab(__instance, itemContext, __result, InventoryOpenVersion);
+            }
+        }
+
+        private static async Task RestoreAfterTab(InventoryScreen screen, ItemContext itemContext, Il2CppSystem.Threading.Tasks.Task switchTask, int version)
+        {
+            try
+            {
+                await switchTask.AsManaged();
+
+                void Restore()
+                {
+                    if (version == InventoryOpenVersion && screen != null && screen.isActiveAndEnabled && itemContext == screen._itemContext)
+                    {
+                        WindowManager.Instance.RestoreWindows(itemContext);
+                    }
+                }
+
+                if (MainThread.IsCurrent)
+                {
+                    Restore();
+                }
+                else
+                {
+                    MainThread.Post(Restore);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception exception)
+            {
+                Plugin.Instance.Logger.LogError(exception);
+            }
         }
     }
 
@@ -109,6 +165,8 @@ public static class WindowPatches
         [PatchPrefix]
         public static void Prefix()
         {
+            InventoryOpenVersion++;
+            PendingInventoryRestore = null;
             WindowManager.Instance.SaveWindows();
         }
     }
