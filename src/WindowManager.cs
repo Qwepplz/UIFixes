@@ -16,7 +16,6 @@ public class WindowManager(System.IntPtr pointer) : MonoBehaviour(pointer)
         public UIInputNode Window { get; set; } = window;
         public MongoID ItemId { get; set; } = itemId;
         public Il2CppSystem.Type WindowType { get; set; } = windowType;
-        public Vector2 Position { get; set; }
     }
 
     private readonly HashSet<OpenWindow> _openWindows = [];
@@ -55,14 +54,16 @@ public class WindowManager(System.IntPtr pointer) : MonoBehaviour(pointer)
             _openWindows.Add(openWindow);
         }
 
-        if ((openWindow.WindowType.Equals(Il2CppType.Of<InfoWindow>()) && _inspectWindowPositions.TryGetValue(openWindow.ItemId, out Vector2 position)) ||
-            (openWindow.WindowType.Equals(Il2CppType.Of<GridWindow>()) && _gridWindowPositions.TryGetValue(openWindow.ItemId, out position)))
+        if ((Settings.PerItemInspectPositions.Value && openWindow.WindowType.Equals(Il2CppType.Of<InfoWindow>()) &&
+                _inspectWindowPositions.TryGetValue(openWindow.ItemId, out Vector2 position)) ||
+            (Settings.PerItemContainerPositions.Value && openWindow.WindowType.Equals(Il2CppType.Of<GridWindow>()) &&
+                _gridWindowPositions.TryGetValue(openWindow.ItemId, out position)))
         {
             openWindow.Window.RectTransform.anchoredPosition = position;
         }
     }
 
-    public void OnClose(Window<WindowContext> window)
+    public void OnClose(UIInputNode window)
     {
         var openWindow = _openWindows.FirstOrDefault(w => w.Window == window);
         if (openWindow == null)
@@ -78,6 +79,11 @@ public class WindowManager(System.IntPtr pointer) : MonoBehaviour(pointer)
     {
         foreach (var openWindow in _openWindows.ToArray())
         {
+            if (openWindow.Window is null)
+            {
+                continue;
+            }
+
             if (openWindow.Window == null)
             {
                 _openWindows.Remove(openWindow);
@@ -85,7 +91,7 @@ public class WindowManager(System.IntPtr pointer) : MonoBehaviour(pointer)
             }
 
             SaveItemWindowPosition(openWindow);
-            openWindow.Position = openWindow.Window.RectTransform.anchoredPosition;
+            openWindow.Window = null;
         }
     }
 
@@ -126,7 +132,10 @@ public class WindowManager(System.IntPtr pointer) : MonoBehaviour(pointer)
         var allItems = ItemUiContext.Instance.R().Inventory.GetPlayerItems();
         foreach (var openWindow in _openWindows.ToArray()) // copy since I might modify original
         {
-            openWindow.Window = null; // Clear this so no old references
+            if (openWindow.Window is not null)
+            {
+                continue;
+            }
 
             var item = allItems.FirstOrDefault(i => i.Id == openWindow.ItemId);
             if (item == null)
@@ -145,6 +154,10 @@ public class WindowManager(System.IntPtr pointer) : MonoBehaviour(pointer)
             else if (openWindow.WindowType.Equals(Il2CppType.Of<GridWindow>()) && Settings.SaveOpenContainerWindows.Value && item is CompoundItem compoundItem)
             {
                 ItemUiContext.Instance.OpenItem(compoundItem, itemContext);
+            }
+            else
+            {
+                _openWindows.Remove(openWindow);
             }
         }
     }

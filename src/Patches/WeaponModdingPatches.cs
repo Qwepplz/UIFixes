@@ -314,7 +314,7 @@ public static class WeaponModdingPatches
                     var editBuildScreen = Singleton<CommonUI>.Instance.EditBuildScreen;
                     if (editBuildScreen != null && editBuildScreen.isActiveAndEnabled)
                     {
-                        moddingScreen.WeaponUpdate();
+                        editBuildScreen.WeaponUpdate();
                         return;
                     }
                 })));

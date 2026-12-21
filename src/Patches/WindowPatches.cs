@@ -30,7 +30,8 @@ public static class WindowPatches
     {
         new WindowOpenPatch(nameof(ItemUiContext.Inspect)).Enable();
         new WindowOpenPatch(nameof(ItemUiContext.OpenItem)).Enable(); // grids
-        new WindowClosePatch().Enable();
+        new WindowClosePatch(typeof(GridWindow)).Enable();
+        new WindowClosePatch(typeof(InfoWindow)).Enable();
 
         new InventoryOpenPatch().Enable();
         new InventoryShowPatch().Enable();
@@ -64,15 +65,15 @@ public static class WindowPatches
         }
     }
 
-    public class WindowClosePatch : ModulePatch
+    public class WindowClosePatch(Type windowType) : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(Window<>).MakeGenericType([typeof(WindowContext)]), nameof(Window<>.CloseAsync));
+            return AccessTools.DeclaredMethod(windowType, nameof(UIInputNode.Close), Type.EmptyTypes);
         }
 
-        [PatchPostfix]
-        public static void Postfix(Window<WindowContext> __instance)
+        [PatchPrefix]
+        public static void Prefix(UIInputNode __instance)
         {
             WindowManager.Instance.OnClose(__instance);
         }

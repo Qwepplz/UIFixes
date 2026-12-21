@@ -18,6 +18,8 @@ public static class ConfirmDialogKeysPatches
     public static void Enable()
     {
         new DialogWindowPatch().Enable();
+        new PaginationWindowPatch().Enable();
+        new AcceptQuestChangeWindowPatch().Enable();
         new ItemUiContextWindowPatch().Enable();
         ErrorScreenKeysPatch.EnableInput();
         new AddOfferPatch().Enable();
@@ -45,6 +47,21 @@ public static class ConfirmDialogKeysPatches
         return result;
     }
 
+    private static void TryConfirm(DialogWindow<DialogWindowContext> window)
+    {
+        if (!window.isActiveAndEnabled || !window._availableToAccept || !ConfirmPressed() ||
+            window.TryCast<StashSearchWindow>() != null)
+        {
+            return;
+        }
+
+        var eventSystem = UIEventSystem.Instance;
+        if (eventSystem != null && eventSystem.CanProcessWindowInput(window))
+        {
+            window.Accept();
+        }
+    }
+
     public class DialogWindowPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod() =>
@@ -53,11 +70,28 @@ public static class ConfirmDialogKeysPatches
         [PatchPostfix]
         public static void Postfix(DialogWindow<DialogWindowContext> __instance)
         {
-            if (__instance._availableToAccept && (object)__instance is not StashSearchWindow && ConfirmPressed())
+            if (__instance.TryCast<PaginationWindow>() == null && __instance.TryCast<AcceptQuestChangeWindow>() == null)
             {
-                __instance.Accept();
+                TryConfirm(__instance);
             }
         }
+    }
+
+    public class PaginationWindowPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod() => Target<PaginationWindow>(nameof(PaginationWindow.Update), typeof(void));
+
+        [PatchPostfix]
+        public static void Postfix(PaginationWindow __instance) => TryConfirm(__instance);
+    }
+
+    public class AcceptQuestChangeWindowPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod() =>
+            Target<AcceptQuestChangeWindow>(nameof(AcceptQuestChangeWindow.Update), typeof(void));
+
+        [PatchPostfix]
+        public static void Postfix(AcceptQuestChangeWindow __instance) => TryConfirm(__instance);
     }
 
     public class ItemUiContextWindowPatch : ModulePatch
@@ -101,17 +135,17 @@ public static class ConfirmDialogKeysPatches
 
     public class ClickOutPatch : ModulePatch
     {
-        protected override MethodBase GetTargetMethod() => Target<MessageWindow>(
-            nameof(MessageWindow.Show), typeof(DialogWindowContext), typeof(string), typeof(string),
-            typeof(bool), typeof(float), typeof(bool), typeof(bool));
+        protected override MethodBase GetTargetMethod() => Target<BaseMessageWindow>(
+            nameof(BaseMessageWindow.Show), typeof(DialogWindowContext), typeof(string), typeof(string),
+            typeof(bool), typeof(float), typeof(bool));
 
         [PatchPostfix]
-        public static void Postfix(MessageWindow __instance)
+        public static void Postfix(BaseMessageWindow __instance)
         {
-            if (Settings.ClickOutOfDialogs.Value)
+            if (Settings.ClickOutOfDialogs.Value && __instance.TryCast<MessageWindow>() is { } window)
             {
-                var background = __instance.transform.Find("Firewall ") ?? __instance.transform.Find("Window/Firewall ");
-                AttachClickOut(background, __instance.UI, __instance.Close);
+                var background = window.transform.Find("Firewall ") ?? window.transform.Find("Window/Firewall ");
+                AttachClickOut(background, window.UI, window.Close);
             }
         }
     }

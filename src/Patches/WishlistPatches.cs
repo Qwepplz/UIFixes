@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -9,70 +10,78 @@ using EFT.UI;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
 using SPTushonka.Reflection.Patching;
+using UI.DragAndDrop.ItemViews;
 
 namespace UIFixes;
 
 public static class WishlistPatches
 {
-    private static bool InPatch = false;
+    private static readonly Dictionary<int, GridItemView> WishlistGridOwners = [];
+
+    [ThreadStatic]
+    private static bool InPatch;
+
+    [ThreadStatic]
+    private static Item _itemToCheck;
 
     public static void Enable()
     {
-        new IsInWishlistPatch().Enable();
+        new IsInHideoutQolWishlistPatch().Enable();
         new AreaDatasPatch().Enable();
         new RequirementsPatch().Enable();
 
         // The following are all to prevent non-FIR items that are auto-wishlisted for FIR hideout requirements
         new ItemSpecificationWishlistPatch().Enable();
+        new ItemSpecificationRemoveWishlistPatch().Enable();
         new TraderPurchaseWishlistItemPatch().Enable();
         new GridItemViewWishlistPatch().Enable();
+        new GridRemoveWishlistPatch().Enable();
+        new GridExamineWishlistPatch().Enable();
     }
 
-    public class IsInWishlistPatch : ModulePatch
+    public class IsInHideoutQolWishlistPatch : ModulePatch
     {
-        public static Item ItemToCheck = null;
-
         private static bool? FiRRequired;
 
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(WishlistManager), nameof(WishlistManager.IsInWishlist));
+            return AccessTools.DeclaredMethod(typeof(WishlistManager), nameof(WishlistManager.IsInHideoutQolWishlist), [typeof(MongoID)]);
         }
 
         [PatchPrefix]
-        public static void Prefix()
+        public static void Prefix(out bool __state)
         {
+            __state = InPatch;
             InPatch = true;
         }
 
         [PatchPostfix]
-        public static void Postfix(WishlistManager __instance, ref EWishlistGroup group, ref bool __result)
+        public static void Postfix(WishlistManager __instance, MongoID templateId, ref bool __result)
         {
-            InPatch = false;
-
-            var itemToCheck = ItemToCheck;
-            ItemToCheck = null;
-
-            if (!Settings.AutoWishlistCheckFiR.Value || itemToCheck == null || group != EWishlistGroup.Hideout)
-            {
-                return;
-            }
-
-            // If its in this dictionary, it's manually wishlisted
-            if (__instance._userItems.ContainsKey(itemToCheck.TemplateId))
-            {
-                return;
-            }
-
-            if (IsFiRRequired() && !itemToCheck.SpawnedInSession)
+            var item = _itemToCheck;
+            if (__result && Settings.AutoWishlistCheckFiR.Value && item != null && item.TemplateId == templateId &&
+                !item.SpawnedInSession && !__instance._userItems.ContainsKey(templateId) && IsFiRRequired())
             {
                 __result = false;
             }
         }
 
+        [PatchFinalizer]
+        public static void Finalizer(bool __state)
+        {
+            InPatch = __state;
+        }
+
         private static bool IsFiRRequired()
         {
-            if (!FiRRequired.HasValue)
+            if (FiRRequired.HasValue)
+            {
+                return FiRRequired.Value;
+            }
+
+            bool previous = InPatch;
+            InPatch = false;
+            try
             {
                 var hideout = Singleton<HideoutRepresentation>.Instance;
 
@@ -97,10 +106,13 @@ public static class WishlistPatches
                 }
 
                 Plugin.Instance.Logger.LogWarning("UIFixes: Failed to detect if hideout upgrades require FIR");
-                FiRRequired = false; // False will cause the normal behavior, so fall back to that
+                FiRRequired = false;
+                return false;
             }
-
-            return FiRRequired.Value;
+            finally
+            {
+                InPatch = previous;
+            }
         }
     }
 
@@ -131,23 +143,18 @@ public static class WishlistPatches
         // This logic copied from AreaWorldPanel.SetInfo(), which determines if the area icon is rendered in the hideout world
         private static bool IsVisible(AreaData data)
         {
-            InPatch = false; // In this particular level of hell, I have to disable the RequirementsPatch below so I can get the unfiltered requirements
-
-            var areaRequirements = data.NextStage.Requirements.OfType<AreaRequirement>();
-
-            bool visible = true;
-            if (!areaRequirements.All(r => r.Fulfilled) && data.CurrentLevel < 1)
+            bool previous = InPatch;
+            InPatch = false;
+            try
             {
-                visible = false;
+                var areaRequirements = data.NextStage.Requirements.OfType<AreaRequirement>();
+                return (areaRequirements.All(r => r.Fulfilled) || data.CurrentLevel >= 1) &&
+                    data.Requirements.All(r => r.Fulfilled);
             }
-            else
+            finally
             {
-                visible = data.Requirements.All(r => r.Fulfilled);
+                InPatch = previous;
             }
-
-            InPatch = true;
-
-            return visible;
         }
     }
 
@@ -155,30 +162,28 @@ public static class WishlistPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(RelatedRequirements), nameof(RelatedRequirements.GetEnumerator));
+            return AccessTools.DeclaredMethod(typeof(RelatedRequirements), nameof(RelatedRequirements.GetEnumerator), Type.EmptyTypes);
         }
 
         [PatchPostfix] // This is a postfix to avoid conflicting with HIP
-        public static void Postfix(ref IEnumerator<Requirement> __result)
+        public static void Postfix(ref Il2CppSystem.Collections.Generic.IEnumerator<Requirement> __result)
         {
-            if (Settings.AutoWishlistUpgrades.Value == AutoWishlistBehavior.Normal || !InPatch)
+            if (!InPatch || Settings.AutoWishlistUpgrades.Value == AutoWishlistBehavior.Normal)
             {
                 return;
             }
 
-            // The autowishlist feature will skip over the returned items if there is an unfulfilled area or rep requirement. Just remove all those
-            __result = FilterNonItemRequirements(__result).GetEnumerator();
-        }
-
-        private static IEnumerable<Requirement> FilterNonItemRequirements(IEnumerator<Requirement> enumerator)
-        {
-            while (enumerator.MoveNext())
+            using var original = __result;
+            var filtered = new Il2CppSystem.Collections.Generic.List<Requirement>();
+            while (((Il2CppSystem.Collections.IEnumerator)original).MoveNext())
             {
-                if (enumerator.Current is ItemRequirement)
+                if (original.Current?.TryCast<ItemRequirement>() is { } requirement)
                 {
-                    yield return enumerator.Current;
+                    filtered.Add(requirement);
                 }
             }
+
+            __result = ((Il2CppSystem.Collections.Generic.IEnumerable<Requirement>)filtered).GetEnumerator();
         }
     }
 
@@ -190,15 +195,38 @@ public static class WishlistPatches
         }
 
         [PatchPrefix]
-        public static void Prefix(ItemContext itemContext)
+        public static void Prefix(ItemContext itemContext, out Item __state)
         {
-            IsInWishlistPatch.ItemToCheck = itemContext.Item;
+            __state = _itemToCheck;
+            _itemToCheck = itemContext.Item;
         }
 
-        [PatchPostfix]
-        public static void Postfix()
+        [PatchFinalizer]
+        public static void Finalizer(Item __state)
         {
-            IsInWishlistPatch.ItemToCheck = null;
+            _itemToCheck = __state;
+        }
+    }
+
+    public class ItemSpecificationRemoveWishlistPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod()
+        {
+            return AccessTools.DeclaredMethod(typeof(ItemSpecificationPanel), nameof(ItemSpecificationPanel.OnRemoveFromWishlist),
+                [typeof(MongoID), typeof(EWishlistGroup)]);
+        }
+
+        [PatchPrefix]
+        public static void Prefix(ItemSpecificationPanel __instance, out Item __state)
+        {
+            __state = _itemToCheck;
+            _itemToCheck = __instance._item;
+        }
+
+        [PatchFinalizer]
+        public static void Finalizer(Item __state)
+        {
+            _itemToCheck = __state;
         }
     }
 
@@ -210,15 +238,16 @@ public static class WishlistPatches
         }
 
         [PatchPrefix]
-        public static void Prefix(Item item)
+        public static void Prefix(Item item, out Item __state)
         {
-            IsInWishlistPatch.ItemToCheck = item;
+            __state = _itemToCheck;
+            _itemToCheck = item;
         }
 
-        [PatchPostfix]
-        public static void Postfix()
+        [PatchFinalizer]
+        public static void Finalizer(Item __state)
         {
-            IsInWishlistPatch.ItemToCheck = null;
+            _itemToCheck = __state;
         }
     }
 
@@ -230,15 +259,79 @@ public static class WishlistPatches
         }
 
         [PatchPrefix]
-        public static void Prefix(Item item)
+        public static void Prefix(Item item, out Item __state)
         {
-            IsInWishlistPatch.ItemToCheck = item;
+            __state = _itemToCheck;
+            _itemToCheck = item;
         }
 
         [PatchPostfix]
-        public static void Postfix()
+        public static void Postfix(GridItemView __result)
         {
-            IsInWishlistPatch.ItemToCheck = null;
+            var wishlistView = __result?._wishlistView;
+            if (wishlistView == null)
+            {
+                return;
+            }
+
+            int viewId = wishlistView.GetInstanceID();
+            WishlistGridOwners[viewId] = __result;
+            __result.CompositeDisposable.AddDisposable((Il2CppSystem.Action)new Action(() => WishlistGridOwners.Remove(viewId)));
+        }
+
+        [PatchFinalizer]
+        public static void Finalizer(Item __state)
+        {
+            _itemToCheck = __state;
+        }
+    }
+
+    private static Item GetWishlistGridItem(WishlistGridView view)
+    {
+        WishlistGridOwners.TryGetValue(view.GetInstanceID(), out var owner);
+        return owner != null ? owner.Item : null;
+    }
+
+    public class GridRemoveWishlistPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod()
+        {
+            return AccessTools.DeclaredMethod(typeof(WishlistGridView), nameof(WishlistGridView.OnRemoveFromWishlist),
+                [typeof(MongoID), typeof(EWishlistGroup)]);
+        }
+
+        [PatchPrefix]
+        public static void Prefix(WishlistGridView __instance, out Item __state)
+        {
+            __state = _itemToCheck;
+            _itemToCheck = GetWishlistGridItem(__instance);
+        }
+
+        [PatchFinalizer]
+        public static void Finalizer(Item __state)
+        {
+            _itemToCheck = __state;
+        }
+    }
+
+    public class GridExamineWishlistPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod()
+        {
+            return AccessTools.DeclaredMethod(typeof(WishlistGridView), nameof(WishlistGridView.SetExamined), [typeof(bool)]);
+        }
+
+        [PatchPrefix]
+        public static void Prefix(WishlistGridView __instance, out Item __state)
+        {
+            __state = _itemToCheck;
+            _itemToCheck = GetWishlistGridItem(__instance) ?? __state;
+        }
+
+        [PatchFinalizer]
+        public static void Finalizer(Item __state)
+        {
+            _itemToCheck = __state;
         }
     }
 }

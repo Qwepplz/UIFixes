@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using Diz.LanguageExtensions;
 using EFT;
+using EFT.HealthSystem;
 using EFT.InventoryLogic;
 using EFT.UI;
 using HarmonyLib;
@@ -15,28 +16,55 @@ public static class RebindConsumablesPatches
 {
     private static readonly EquipmentSlot[] Slots = [EquipmentSlot.Pockets, EquipmentSlot.TacticalVest, EquipmentSlot.Backpack, EquipmentSlot.SecuredContainer, EquipmentSlot.ArmBand];
 
+    [ThreadStatic]
+    private static Item _consumedItem;
+
     public static void Enable()
     {
+        new ConsumableRemovalPatch().Enable();
         new RebindFoodMedsPatch().Enable();
         new RebindGrenadesPatch().Enable();
+    }
+
+    public class ConsumableRemovalPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod()
+        {
+            return AccessTools.DeclaredMethod(typeof(MedEffectHelper), nameof(MedEffectHelper.RemoveItem), [typeof(Item)]);
+        }
+
+        [PatchPrefix]
+        public static void Prefix(Item item, out Item __state)
+        {
+            __state = _consumedItem;
+            _consumedItem = item;
+        }
+
+        [PatchFinalizer]
+        public static void Finalizer(Item __state)
+        {
+            _consumedItem = __state;
+        }
     }
 
     public class RebindFoodMedsPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(ItemManipulator), nameof(ItemManipulator.Discard), [typeof(Item), typeof(ItemController), typeof(bool)]);
+            return AccessTools.DeclaredMethod(typeof(ItemManipulator), nameof(ItemManipulator.Discard),
+                [typeof(Item), typeof(ItemController), typeof(bool), typeof(bool)]);
         }
 
         [PatchPostfix]
         public static void Postfix(Item item, bool simulate, OperationResult<DiscardResult> __result)
         {
-            if (!Settings.RebindConsumables.Value || simulate || !__result.Succeeded)
+            if (!Settings.RebindConsumables.Value || simulate || !__result.Succeeded ||
+                _consumedItem == null || _consumedItem.Pointer != item.Pointer)
             {
                 return;
             }
 
-            if (item is not Meds && item is not FoodDrink)
+            if (item.TryCast<Meds>() == null && item.TryCast<FoodDrink>() == null)
             {
                 return;
             }
