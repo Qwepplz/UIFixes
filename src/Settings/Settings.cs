@@ -1,5 +1,9 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using BepInEx.Configuration;
 using BepInEx.Unity.IL2CPP;
 using UnityEngine;
@@ -184,6 +188,46 @@ internal partial class Settings
     public static ConfigEntry<bool> PerItemInspectPositions { get; set; }
     public static ConfigEntry<bool> PerItemContainerPositions { get; set; }
     public static ConfigEntry<bool> HighlightPrioritizedWindowBorder { get; set; }
+
+    private const string Pending = "-2";
+    private const int Unset = -1;
+
+    private static ConfigEntry<string> _showOutOfStockItems;
+    private static ConfigEntry<string> _autoselectSimilar;
+    private static ConfigEntry<string> _repairerIndex;
+    private static bool _legacyPreferencesImportAttempted;
+
+    internal static bool ShowOutOfStockItems
+    {
+        get => ReadPreference(_showOutOfStockItems) != 0;
+        set => SavePreference(_showOutOfStockItems, value ? 1 : 0);
+    }
+
+    internal static bool? AutoselectSimilar
+    {
+        get => ReadPreference(_autoselectSimilar) switch
+        {
+            0 => false,
+            1 => true,
+            _ => null
+        };
+        set => SavePreference(_autoselectSimilar, value switch
+        {
+            false => 0,
+            true => 1,
+            null => Unset
+        });
+    }
+
+    internal static int? RepairerIndex
+    {
+        get
+        {
+            int index = ReadPreference(_repairerIndex);
+            return index >= 0 ? index : null;
+        }
+        set => SavePreference(_repairerIndex, value is >= 0 ? value.Value : Unset);
+    }
 
     public static List<ConfigEntryBase> AllConfigs = [];
 
@@ -1465,6 +1509,7 @@ internal partial class Settings
                 null,
                 new ConfigurationManagerAttributes { })));
 
+        BindPreferences(config);
         RecalcOrder(configEntries);
 
         EnableMultiSelectInRaid.DependOn(EnableMultiSelect);
@@ -1479,6 +1524,103 @@ internal partial class Settings
         SwapImpossibleContainers.DependOn(SwapItems, false);
 
         PrioritizeSmallerGrids.DependOn(ReorderGrids, false);
+    }
+
+    private static void BindPreferences(ConfigFile config)
+    {
+        var description = new ConfigDescription("", null, new ConfigurationManagerAttributes { Browsable = false });
+        _showOutOfStockItems = config.Bind("Internal", nameof(ShowOutOfStockItems), Pending, description);
+        _autoselectSimilar = config.Bind("Internal", nameof(AutoselectSimilar), Pending, description);
+        _repairerIndex = config.Bind("Internal", nameof(RepairerIndex), Pending, description);
+    }
+
+    private static int ReadPreference(ConfigEntry<string> entry)
+    {
+        if (entry.Value == Pending)
+        {
+            ImportLegacyPreferences();
+        }
+
+        return int.TryParse(entry.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) && value >= 0
+            ? value
+            : Unset;
+    }
+
+    private static void ImportLegacyPreferences()
+    {
+        if (_legacyPreferencesImportAttempted)
+        {
+            return;
+        }
+
+        _legacyPreferencesImportAttempted = true;
+        if (!RememberAutoselectSimilar.Value)
+        {
+            AutoselectSimilar = null;
+        }
+
+        string path = Path.Combine(BepInEx.Paths.GameRootPath, "SPT_Runtime", "user", "sptRegistry", "registry.json");
+        JsonDocument document;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            document = JsonDocument.Parse(stream);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            document = null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Plugin.Instance.Logger.LogWarning($"Could not read legacy UIFixes preferences: {e.Message}");
+            return;
+        }
+
+        using (document)
+        {
+            JsonElement root = document?.RootElement ?? default;
+            if (document != null && root.ValueKind != JsonValueKind.Object)
+            {
+                Plugin.Instance.Logger.LogWarning("Could not read legacy UIFixes preferences: expected a JSON object.");
+                return;
+            }
+
+            ImportLegacyPreference(_showOutOfStockItems, root, "UIFixes.OutOfStock.Show", 1);
+            ImportLegacyPreference(_autoselectSimilar, root, "UIFixes.AddOffer.AutoselectSimilar", 1);
+            ImportLegacyPreference(_repairerIndex, root, "UIFixes.Repair.CurrentRepairerIndex", int.MaxValue);
+        }
+    }
+
+    private static void ImportLegacyPreference(ConfigEntry<string> entry, JsonElement root, string key, int maxValue)
+    {
+        if (entry.Value != Pending)
+        {
+            return;
+        }
+
+        int value = Unset;
+        if (root.ValueKind == JsonValueKind.Object &&
+            root.TryGetProperty(key, out var node) &&
+            node.ValueKind == JsonValueKind.Number &&
+            node.TryGetInt32(out int number) &&
+            number >= 0 && number <= maxValue)
+        {
+            value = number;
+        }
+
+        SavePreference(entry, value);
+    }
+
+    private static void SavePreference(ConfigEntry<string> entry, int value)
+    {
+        try
+        {
+            entry.Value = value.ToString(CultureInfo.InvariantCulture);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Plugin.Instance.Logger.LogWarning($"Could not save UIFixes preference {entry.Definition.Key}: {e.Message}");
+        }
     }
 
     private static void RecalcOrder(List<ConfigEntryBase> configEntries)

@@ -2,6 +2,7 @@ using System.Linq;
 using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
+using Il2CppInterop.Runtime;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -31,13 +32,9 @@ public class QuickMovePreview(System.IntPtr pointer) : MonoBehaviour(pointer), I
 
         bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
         bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
-        if (ctrlHeld && !altHeld)
+        if (ctrlHeld != altHeld)
         {
-            ShowMoveHighlight();
-        }
-        else if (altHeld && !ctrlHeld)
-        {
-            ShowEquipHighlight();
+            ShowHighlight(ctrlHeld);
         }
     }
 
@@ -72,13 +69,9 @@ public class QuickMovePreview(System.IntPtr pointer) : MonoBehaviour(pointer), I
         bool altDown = Input.GetKeyDown(KeyCode.LeftAlt) || Input.GetKeyDown(KeyCode.RightAlt);
         bool altUp = Input.GetKeyUp(KeyCode.LeftAlt) || Input.GetKeyUp(KeyCode.RightAlt);
 
-        if (ctrlDown)
+        if (ctrlDown || altDown)
         {
-            ShowMoveHighlight();
-        }
-        else if (altDown)
-        {
-            ShowEquipHighlight();
+            ShowHighlight(ctrlDown);
         }
         else if (ctrlUp || altUp)
         {
@@ -86,16 +79,25 @@ public class QuickMovePreview(System.IntPtr pointer) : MonoBehaviour(pointer), I
         }
     }
 
-    private void ShowMoveHighlight()
+    private void ShowHighlight(bool quickMove)
+    {
+        bool shown = quickMove ? TryShowMoveHighlight() : TryShowEquipHighlight();
+        if (!shown)
+        {
+            HideHighlight();
+        }
+    }
+
+    private bool TryShowMoveHighlight()
     {
         if (!Settings.HighlightQuickMove.Value)
         {
-            return;
+            return false;
         }
 
         if (_itemUiContext == null || !_itemContext.Searched)
         {
-            return;
+            return false;
         }
 
         if (MultiSelect.Active)
@@ -112,7 +114,7 @@ public class QuickMovePreview(System.IntPtr pointer) : MonoBehaviour(pointer), I
 
         if (quickMoveOperation.Failed || !_itemController.CanExecute(quickMoveOperation.Value))
         {
-            return;
+            return false;
         }
 
         ItemAddress toAddress = null;
@@ -126,64 +128,46 @@ public class QuickMovePreview(System.IntPtr pointer) : MonoBehaviour(pointer), I
         }
         else
         {
-            return;
+            return false;
         }
 
         if (toAddress is GridItemAddress gridAddress)
         {
             var targetGridView = _itemController.Views.FirstOrDefault(view => view is GridView gridView && gridView.Grid == gridAddress.Grid) as GridView;
-            if (targetGridView != null)
-            {
-                HighlightGridLocation(targetGridView, gridAddress);
-            }
+            return targetGridView != null && HighlightGridLocation(targetGridView, gridAddress);
         }
-        else if (toAddress is SlotItemAddress slotAddress)
-        {
-            var targetSlotView = _itemController.Views.FirstOrDefault(view => view is SlotView slotView && slotView.Slot == slotAddress.Slot) as SlotView;
-            if (targetSlotView != null)
-            {
-                HighlightSlot(targetSlotView);
-            }
-        }
+
+        return toAddress is SlotItemAddress slotAddress && HighlightSlot(slotAddress);
     }
 
-    private void ShowEquipHighlight()
+    private bool TryShowEquipHighlight()
     {
         if (!Settings.HighlightQuickEquip.Value)
         {
-            return;
+            return false;
         }
 
         if (_itemUiContext == null || !_itemContext.Searched)
         {
-            return;
+            return false;
         }
 
         var equipment = _itemUiContext.R().InventoryEquipment;
         if (equipment.IsItemEquipped(_itemContext.Item))
         {
-            return;
+            return false;
         }
 
         var itemAddress = equipment.FindSlotToPickUp(_itemContext.Item);
-        if (itemAddress is not SlotItemAddress slotAddress)
-        {
-            return;
-        }
-
-        var targetSlotView = _itemController.Views.FirstOrDefault(view => view is SlotView slotView && slotView.Slot == slotAddress.Slot) as SlotView;
-        if (targetSlotView != null)
-        {
-            HighlightSlot(targetSlotView);
-        }
+        return itemAddress is SlotItemAddress slotAddress && HighlightSlot(slotAddress);
     }
 
-    private void HighlightGridLocation(GridView gridView, GridItemAddress gridAddress)
+    private bool HighlightGridLocation(GridView gridView, GridItemAddress gridAddress)
     {
-        _targetBorder = GetTargetBorder(gridView.transform);
+        SetHighlightTarget(gridView.transform);
         if (_targetBorder == null)
         {
-            return;
+            return false;
         }
 
         IntVec2 xycellSizeStruct = _itemContext.Item.CalculateRotatedSize(gridAddress.LocationInGrid.r);
@@ -205,24 +189,25 @@ public class QuickMovePreview(System.IntPtr pointer) : MonoBehaviour(pointer), I
 
         _targetBorder.transform.SetAsLastSibling();
         _targetBorder.SetActive(true);
+        return true;
     }
 
-    private void HighlightSlot(SlotView slotView)
+    private bool HighlightSlot(SlotItemAddress slotAddress)
     {
+        var targetSlotView = _itemController.Views.FirstOrDefault(view => view is SlotView slotView && slotView.Slot == slotAddress.Slot) as SlotView;
+        if (targetSlotView == null)
+        {
+            return false;
+        }
+
         // Bags are weird, test for Slot Panel
-        var slotPanel = slotView.transform.Find("Slot Panel");
-        if (slotPanel != null)
-        {
-            _targetBorder = GetTargetBorder(slotPanel);
-        }
-        else
-        {
-            _targetBorder = GetTargetBorder(slotView.transform);
-        }
+        var slotTransform = targetSlotView.transform;
+        var slotPanel = slotTransform.Find("Slot Panel");
+        SetHighlightTarget(slotPanel != null ? slotPanel : slotTransform);
 
         if (_targetBorder == null)
         {
-            return;
+            return false;
         }
 
         var borderRect = _targetBorder.RectTransform();
@@ -233,6 +218,18 @@ public class QuickMovePreview(System.IntPtr pointer) : MonoBehaviour(pointer), I
 
         _targetBorder.transform.SetAsLastSibling();
         _targetBorder.SetActive(true);
+        return true;
+    }
+
+    private void SetHighlightTarget(Transform target)
+    {
+        var border = GetTargetBorder(target);
+        if (_targetBorder != border)
+        {
+            HideHighlight();
+        }
+
+        _targetBorder = border;
     }
 
     private void HideHighlight()
@@ -248,28 +245,44 @@ public class QuickMovePreview(System.IntPtr pointer) : MonoBehaviour(pointer), I
 
     private GameObject GetTargetBorder(Transform target)
     {
-        var targetBorder = target.Find("TargetBorder");
-        if (targetBorder == null)
+        var existingBorder = target.Find("TargetBorder");
+        if (existingBorder)
         {
-            var borderTemplate = transform.Find("Border"); // use this itemview's border
-            if (borderTemplate == null)
-            {
-                return null;
-            }
-
-            targetBorder = UnityEngine.Object.Instantiate(borderTemplate, target);
-            targetBorder.name = "TargetBorder";
-
-            targetBorder.GetComponent<Image>().color = Color.yellow;
-
-            // Remove pixel perfect scaler, not needed
-            var scaler = targetBorder.GetComponent<PixelPerfectSpriteScaler>();
-            if (scaler != null)
-            {
-                UnityEngine.Object.Destroy(scaler);
-            }
+            return existingBorder.gameObject;
         }
 
-        return targetBorder.gameObject;
+        var borderTemplate = transform.Find("Border");
+        if (!borderTemplate)
+        {
+            return null;
+        }
+
+        var templateImage = borderTemplate.GetComponent<Image>();
+        if (!templateImage)
+        {
+            return null;
+        }
+
+        var border = new GameObject("TargetBorder", [Il2CppType.Of<RectTransform>(), Il2CppType.Of<Image>()]);
+        border.transform.SetParent(target, false);
+
+        var image = border.GetComponent<Image>();
+        image.sprite = templateImage.sprite;
+        image.type = templateImage.type;
+        image.pixelsPerUnitMultiplier = templateImage.pixelsPerUnitMultiplier;
+        image.fillCenter = templateImage.fillCenter;
+        image.preserveAspect = templateImage.preserveAspect;
+        image.color = Color.yellow;
+        image.raycastTarget = false;
+
+        var templateRect = templateImage.rectTransform;
+        var borderRect = image.rectTransform;
+        borderRect.anchorMin = templateRect.anchorMin;
+        borderRect.anchorMax = templateRect.anchorMax;
+        borderRect.pivot = templateRect.pivot;
+        borderRect.sizeDelta = templateRect.sizeDelta;
+        borderRect.anchoredPosition3D = templateRect.anchoredPosition3D;
+
+        return border;
     }
 }

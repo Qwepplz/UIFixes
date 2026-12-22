@@ -197,7 +197,7 @@ public class DrawMultiSelect(System.IntPtr pointer) : MonoBehaviour(pointer)
         _preloaderRaycaster.Raycast(eventData, results); // preload objects are on top, so check that first
         _localRaycaster.Raycast(eventData, results);
 
-        return results.FirstOrDefault().gameObject;
+        return results.Count == 0 ? null : results[0].gameObject;
     }
 
     private bool IsClickable(GameObject mouseTarget)

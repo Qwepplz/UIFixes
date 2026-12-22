@@ -1,26 +1,21 @@
 ﻿using System.Reflection;
-using EFT.UI;
 using EFT.UI.Ragfair;
 using HarmonyLib;
 using SPTushonka.Reflection.Patching;
-using UnityEngine;
 
 namespace UIFixes;
 
 public static class AddOfferRememberAutoselectPatches
 {
-    private static readonly string PlayerPrefKey = "UIFixes.AddOffer.AutoselectSimilar";
-
     public static void Enable()
     {
         new RestoreAutoselectPatch().Enable();
 
-        Settings.RememberAutoselectSimilar.Subscribe(enabled =>
+        Settings.RememberAutoselectSimilar.Bind(enabled =>
         {
             if (!enabled)
             {
-                PlayerPrefs.DeleteKey(PlayerPrefKey);
-                PlayerPrefs.Save();
+                Settings.AutoselectSimilar = null;
             }
         });
     }
@@ -29,8 +24,7 @@ public static class AddOfferRememberAutoselectPatches
     {
         if (Settings.RememberAutoselectSimilar.Value)
         {
-            PlayerPrefs.SetInt(PlayerPrefKey, value ? 1 : 0);
-            PlayerPrefs.Save();
+            Settings.AutoselectSimilar = value;
         }
     }
 
@@ -44,9 +38,9 @@ public static class AddOfferRememberAutoselectPatches
         [PatchPrefix]
         public static void Prefix(AddOfferWindow __instance)
         {
-            if (Settings.RememberAutoselectSimilar.Value && PlayerPrefs.HasKey(PlayerPrefKey))
+            if (Settings.RememberAutoselectSimilar.Value && Settings.AutoselectSimilar is bool savedValue)
             {
-                __instance._autoSelectSimilar.UpdateValue(PlayerPrefs.GetInt(PlayerPrefKey) == 1);
+                __instance._autoSelectSimilar.UpdateValue(savedValue);
             }
         }
 

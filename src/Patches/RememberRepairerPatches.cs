@@ -2,7 +2,6 @@
 using EFT.UI;
 using HarmonyLib;
 using SPTushonka.Reflection.Patching;
-using UnityEngine;
 
 namespace UIFixes;
 
@@ -16,8 +15,6 @@ public static class RememberRepairerPatches
 
     public class RememberRepairerPatch : ModulePatch
     {
-        private static readonly string PlayerPrefKey = "UIFixes.Repair.CurrentRepairerIndex";
-
         protected override MethodBase GetTargetMethod()
         {
             return AccessTools.Method(typeof(RepairerParametersPanel), nameof(RepairerParametersPanel.Show));
@@ -26,12 +23,25 @@ public static class RememberRepairerPatches
         [PatchPostfix]
         public static void Postfix(RepairerParametersPanel __instance)
         {
-            __instance.R().UI.AddDisposable(__instance._tradersDropDown.OnValueChanged.Subscribe(index => PlayerPrefs.SetInt(PlayerPrefKey, index)));
-
-            if (PlayerPrefs.HasKey(PlayerPrefKey))
+            var tradersDropDown = __instance._tradersDropDown;
+            __instance.R().UI.AddDisposable(tradersDropDown.OnValueChanged.Subscribe(index =>
             {
-                __instance._tradersDropDown.UpdateValue(PlayerPrefs.GetInt(PlayerPrefKey));
+                if (IsValidIndex(tradersDropDown, index))
+                {
+                    Settings.RepairerIndex = index;
+                }
+            }));
+
+            if (Settings.RepairerIndex is int savedIndex && IsValidIndex(tradersDropDown, savedIndex))
+            {
+                tradersDropDown.UpdateValue(savedIndex);
             }
+        }
+
+        private static bool IsValidIndex(BaseDropDownBox dropDown, int index)
+        {
+            var values = dropDown._values;
+            return values != null && index >= 0 && index < values.Count;
         }
     }
 

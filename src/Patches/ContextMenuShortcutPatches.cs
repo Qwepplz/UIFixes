@@ -244,22 +244,32 @@ public static class ContextMenuShortcutPatches
 
     private static void UpdateSelectedInput(ItemContext itemContext)
     {
-        var input = Settings.ItemContextBlocksTextInputs.Value && itemContext != null
-            ? EventSystem.current?.currentSelectedGameObject?.GetComponent<TMP_InputField>()
-            : null;
+        TMP_InputField input = null;
+        if (Settings.ItemContextBlocksTextInputs.Value && itemContext != null)
+        {
+            var eventSystem = EventSystem.current;
+            if (eventSystem)
+            {
+                var selectedObject = eventSystem.currentSelectedGameObject;
+                if (selectedObject)
+                {
+                    input = selectedObject.GetComponent<TMP_InputField>();
+                }
+            }
+        }
 
-        if (input == LastSelectedInput)
+        if (input && input == LastSelectedInput)
         {
             return;
         }
 
-        if (LastSelectedInput != null)
+        if (LastSelectedInput)
         {
             LastSelectedInput.readOnly = false;
-            LastSelectedInput = null;
         }
+        LastSelectedInput = null;
 
-        if (input != null && !input.readOnly)
+        if (input && !input.readOnly)
         {
             input.readOnly = true;
             LastSelectedInput = input;

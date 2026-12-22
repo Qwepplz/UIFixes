@@ -1,5 +1,3 @@
-using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using Comfort.Common;
 using EFT;
@@ -16,8 +14,6 @@ namespace UIFixes;
 
 public static class FilterOutOfStockPatches
 {
-    private static readonly string PlayerPrefKey = "UIFixes.OutOfStock.Show";
-
     private static GameObject OutOfStockPanel;
 
     public static void Enable()
@@ -26,19 +22,6 @@ public static class FilterOutOfStockPatches
         new ShowButtonPatch().Enable();
 
         new FilterPanelPatch().Enable();
-    }
-
-    private static bool ShowOutOfStockItems
-    {
-        get
-        {
-            return !PlayerPrefs.HasKey(PlayerPrefKey) || PlayerPrefs.GetInt(PlayerPrefKey) == 1;
-        }
-        set
-        {
-            PlayerPrefs.SetInt(PlayerPrefKey, value ? 1 : 0);
-            PlayerPrefs.Save();
-        }
     }
 
     public class CreateButtonPatch : ModulePatch
@@ -74,7 +57,7 @@ public static class FilterOutOfStockPatches
             Image check = UnityEngine.Object.Instantiate(__instance.transform.Find("TradeControll/Tabs/FillButton/Checkmark").GetComponent<Image>(), checkbox.transform, false);
             check.RectTransform().anchoredPosition = new Vector2(-2f, 0f);
             check.RectTransform().sizeDelta = new Vector2(13f, 12f);
-            check.gameObject.SetActive(ShowOutOfStockItems);
+            check.gameObject.SetActive(Settings.ShowOutOfStockItems);
 
             LocalizedText text = UnityEngine.Object.Instantiate(__instance._updateAssort.transform.Find("TextWhite").GetComponent<LocalizedText>(), OutOfStockPanel.transform, false);
             text._stringCase = EStringCase.Upper;
@@ -91,8 +74,9 @@ public static class FilterOutOfStockPatches
             button.navigation = new Navigation() { mode = Navigation.Mode.None };
             button.onClick.AddListener(() =>
             {
-                ShowOutOfStockItems = !ShowOutOfStockItems;
-                check.gameObject.SetActive(ShowOutOfStockItems);
+                bool showOutOfStockItems = !Settings.ShowOutOfStockItems;
+                Settings.ShowOutOfStockItems = showOutOfStockItems;
+                check.gameObject.SetActive(showOutOfStockItems);
 
                 Singleton<GUISounds>.Instance.PlayUISound(EUISoundType.ButtonOver);
                 __instance._traderGridView.ApplyFilterAndRefresh(); // Refreshes the grid
@@ -125,7 +109,7 @@ public static class FilterOutOfStockPatches
         [PatchPostfix]
         public static void Postfix(ref Il2CppSystem.Collections.Generic.IEnumerable<Item> __result)
         {
-            if (ShowOutOfStockItems)
+            if (__result == null || Settings.ShowOutOfStockItems)
             {
                 return;
             }
