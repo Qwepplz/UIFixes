@@ -113,8 +113,9 @@ public class TaskSerializerBase(IntPtr pointer) : MonoBehaviour(pointer)
                 await run(item);
                 return true;
             }
-            catch (Exception)
+            catch (Exception exception)
             {
+                Plugin.Instance.Logger.LogError($"TaskSerializer item failed: {exception}");
                 return false;
             }
         }, canContinue != null ? (item, _) => canContinue(item) : null);
