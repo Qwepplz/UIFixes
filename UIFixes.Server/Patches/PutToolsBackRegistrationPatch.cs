@@ -4,6 +4,7 @@ using HarmonyLib;
 using SPTarkov.Common.Models.Logging;
 using SPTarkov.DI.Annotations;
 using SPTarkov.Reflection.Patching;
+using SPTarkov.Server.Core.Extensions;
 using SPTarkov.Server.Core.Helpers.Profile;
 using SPTarkov.Server.Core.Models.Common;
 using SPTarkov.Server.Core.Models.Eft.Common;
@@ -71,7 +72,7 @@ public class PutToolsBackRegistrationPatch : AbstractPatch
                 {
                     ParentId = original.ParentId,
                     SlotId = original.SlotId,
-                    Position = original.Location is ItemLocation position ? position with { } : null
+                    Position = original.GetParsedLocation() is ItemLocation position ? position with { } : null
                 };
 
                 dirty = true;
