@@ -1,8 +1,6 @@
 using System;
 using System.Linq;
 using System.Reflection;
-using System.Text;
-using AnimationSystem;
 using Comfort.Common;
 using Diz.LanguageExtensions;
 using EFT;
@@ -10,7 +8,6 @@ using EFT.InventoryLogic;
 using EFT.UI;
 using HarmonyLib;
 using SPTushonka.Reflection.Patching;
-using UnityEngine;
 using Grid = EFT.InventoryLogic.Grid;
 
 namespace UIFixes;
@@ -24,7 +21,6 @@ public static class ReloadInPlacePatches
 
         // This patches the firearmsController code when you hit R in raid with an external magazine class
         new SwapIfNoSpacePatch().Enable();
-        //new InsertMagDebugPatch().Enable();
     }
 
     public class ReloadInPlacePatch : ModulePatch
@@ -146,40 +142,6 @@ public static class ReloadInPlacePatches
                 ItemManipulator.Swap(currentMagazine, itemAddress, magazine, __instance.Weapon.GetMagazineSlot().CreateItemAddress(), controller, true),
                 callback);
             return false;
-        }
-    }
-
-    // Dumps the animator parameters, lol. Desparate times and all that
-    public class InsertMagDebugPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.DeclaredMethod(typeof(Player.FirearmController.InsertMagOperation), nameof(Player.FirearmController.InsertMagOperation.Start));
-        }
-
-        [PatchPrefix]
-        public static void Prefix(Player.FirearmController.InsertMagOperation __instance)
-        {
-            StringBuilder sb = new();
-            if (__instance.FirearmsAnimator.Animator is UnityAnimatorWrapper animator)
-            {
-                for (int i = 0; i < animator.parameterCount; i++)
-                {
-                    AnimatorParameterInfo paramInfo = animator.GetParameter(i);
-                    string name = animator.GetParameterName(paramInfo.nameHash);
-                    string value = paramInfo.type switch
-                    {
-                        AnimatorControllerParameterType.Bool => animator.GetBool(paramInfo.nameHash).ToString(),
-                        AnimatorControllerParameterType.Float => animator.GetFloat(paramInfo.nameHash).ToString(),
-                        AnimatorControllerParameterType.Int => animator.GetInteger(paramInfo.nameHash).ToString(),
-                        _ => "Unknown",
-                    };
-
-                    sb.AppendLine($"{name} ({paramInfo.type}) = {value}");
-                }
-
-                Plugin.Instance.Logger.LogInfo(sb.ToString());
-            }
         }
     }
 }

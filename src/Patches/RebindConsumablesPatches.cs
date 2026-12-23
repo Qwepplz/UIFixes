@@ -19,11 +19,14 @@ public static class RebindConsumablesPatches
     [ThreadStatic]
     private static Item _consumedItem;
 
+    private static IntPtr _lastReboundUnbindPtr;
+
     public static void Enable()
     {
         new ConsumableRemovalPatch().Enable();
         new RebindFoodMedsPatch().Enable();
         new RebindGrenadesPatch().Enable();
+        new RebindGrenadesThrowPatch().Enable();
     }
 
     public class ConsumableRemovalPatch : ModulePatch
@@ -95,12 +98,38 @@ public static class RebindConsumablesPatches
         }
     }
 
+    // Companion for RebindGrenadesPatch: Player.GrenadeThrowResult.RaiseEvents is AOT-inlined into BaseGrenadeHandsController.ThrowGrenade.
+    public class RebindGrenadesThrowPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod()
+        {
+            return AccessTools.DeclaredMethod(
+                typeof(Player),
+                nameof(Player.ThrowGrenade),
+                [typeof(ThrowWeap), typeof(bool), typeof(bool)]);
+        }
+
+        [PatchPostfix]
+        public static void Postfix(bool simulate, OperationResult<Player.GrenadeThrowResult> __result)
+        {
+            if (!Settings.RebindGrenades.Value || simulate || !__result.Succeeded)
+            {
+                return;
+            }
+
+            var unbindOperation = __result.Value?._discardResult?._unbindResults?.FirstOrDefault();
+            Rebind(unbindOperation);
+        }
+    }
+
     private static void Rebind(UnbindResult unbindOperation)
     {
-        if (unbindOperation == null)
+        if (unbindOperation == null || unbindOperation.Pointer == _lastReboundUnbindPtr)
         {
             return;
         }
+
+        _lastReboundUnbindPtr = unbindOperation.Pointer;
 
         InventoryController controller = unbindOperation._controller;
 

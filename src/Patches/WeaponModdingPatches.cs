@@ -11,6 +11,7 @@ using EFT.UI;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
 using Il2CppInterop.Runtime.Injection;
+using SPTushonka.Reflection.Il2Cpp;
 using SPTushonka.Reflection.Patching;
 using UnityEngine;
 using Grid = EFT.InventoryLogic.Grid;
@@ -26,9 +27,12 @@ public static class WeaponModdingPatches
         new LastResizePatch().Enable();
         new MoveBeforeResizePatch().Enable();
         new MoveBeforeUnfoldPatch().Enable();
+        new MoveBeforeUnfoldFoldItemPatch().Enable();
+        new MoveBeforeUnfoldIsInteractivePatch().Enable();
         new MoveOperationRollbackPatch().Enable();
         new SwapOperationRollbackPatch().Enable();
         new MoveBeforeNetworkTransactionPatch().Enable();
+        new MoveBeforeGridNetworkTransactionPatch().Enable();
 
         new SwapModsPatch().Enable();
 
@@ -165,6 +169,88 @@ public static class WeaponModdingPatches
         }
     }
 
+    // Companion for MoveBeforeUnfoldPatch: ItemManipulator.Fold is AOT-inlined into ItemUiContext.FoldItem.
+    public class MoveBeforeUnfoldFoldItemPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod()
+        {
+            return AccessTools.DeclaredMethod(typeof(ItemUiContext), nameof(ItemUiContext.FoldItem), [typeof(Item)]);
+        }
+
+        [PatchPrefix]
+        public static bool Prefix(ItemUiContext __instance, Item item)
+        {
+            if (item == null || __instance._itemController == null)
+            {
+                return true;
+            }
+
+            if (!ItemManipulator.CanFold(item, out var foldable) || !foldable.Folded)
+            {
+                return true;
+            }
+
+            if (foldable.Item.Parent is not GridItemAddress)
+            {
+                return true;
+            }
+
+            var result = ItemManipulator.Fold(foldable, false, true);
+            if (result.Failed || result.Value?.GetExtraMoveOperation() == null)
+            {
+                return true;
+            }
+
+            Singleton<GUISounds>.Instance.PlayUISound(EUISoundType.MenuStock);
+            __instance._itemController.TryRunNetworkTransaction(result, null);
+            return false;
+        }
+    }
+
+    // Companion for MoveBeforeUnfoldPatch: ItemManipulator.Fold is AOT-inlined into ItemContextInteractionsSwitcher.IsInteractive.
+    public class MoveBeforeUnfoldIsInteractivePatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod()
+        {
+            return AccessTools.DeclaredMethod(typeof(ItemContextInteractionsSwitcher), nameof(ItemContextInteractionsSwitcher.IsInteractive), [typeof(EItemInfoButton)]);
+        }
+
+        [PatchPrefix]
+        public static void Prefix(EItemInfoButton button)
+        {
+            if (button == EItemInfoButton.Unfold)
+            {
+                LastResizePatch.LastResize = null;
+            }
+        }
+
+        [PatchPostfix]
+        public static void Postfix(ItemContextInteractionsSwitcher __instance, EItemInfoButton button, ref IResult __result)
+        {
+            if (__result.Succeed || button != EItemInfoButton.Unfold)
+            {
+                return;
+            }
+
+            var foldable = __instance.Foldable;
+            if (foldable == null || !foldable.Folded || foldable.Item?.Parent is not GridItemAddress)
+            {
+                return;
+            }
+
+            if (LastResizePatch.LastResize?.ItemId != foldable.Item.Id)
+            {
+                return;
+            }
+
+            var result = ItemManipulator.Fold(foldable, false, true);
+            if (result.Succeeded)
+            {
+                __result = SuccessfulResult.New;
+            }
+        }
+    }
+
     public static void TryMoving<T>(Item targetItem, ItemController itemController, bool simulate, ref OperationResult<T> __result, Func<OperationResult<T>> func) where T : IOperationResult
     {
         ResizeData resize = LastResizePatch.LastResize;
@@ -268,17 +354,20 @@ public static class WeaponModdingPatches
 
     public class MoveBeforeNetworkTransactionPatch : ModulePatch
     {
-        private static bool InPatch = false;
+        internal static bool InPatch = false;
 
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(ItemController), nameof(ItemController.RunNetworkTransaction));
+            return AccessTools.DeclaredMethod(
+                typeof(ItemController),
+                nameof(ItemController.RunNetworkTransaction),
+                [typeof(IOperationResult), typeof(Callback)]);
         }
 
         [PatchPrefix]
         public static bool Prefix(ItemController __instance, IOperationResult operationResult, Callback callback)
         {
-            if (InPatch)
+            if (InPatch || operationResult == null)
             {
                 return true;
             }
@@ -289,42 +378,117 @@ public static class WeaponModdingPatches
                 return true;
             }
 
+            RunWithExtraMove(__instance, operationResult, extraOperation, callback);
+            return false;
+        }
+
+        internal static void RunWithExtraMove(ItemController itemController, IOperationResult operationResult, MoveResult extraOperation, Callback callback)
+        {
             InPatch = true;
-
-            __instance.RunNetworkTransaction(extraOperation, extraResult =>
+            try
             {
-                if (extraResult.Failed)
+                itemController.RunNetworkTransaction(extraOperation, extraResult =>
                 {
-                    InPatch = false;
-                    callback?.Invoke(extraResult);
-
-                    return;
-                }
-
-                ItemUiContext.Instance.WaitOneFrame((Il2CppSystem.Action)new Action(() => __instance.RunNetworkTransaction(operationResult, result =>
-                {
-                    InPatch = false;
-                    callback?.Invoke(result);
-
-                    // No real elegant way to do this, but if one of these screens is active, refresh the weapon
-                    // This is necessary because those screens make changes and don't wait for network results, 
-                    // and with this compound operation that's needed
-                    var moddingScreen = Singleton<CommonUI>.Instance.WeaponModdingScreen;
-                    if (moddingScreen != null && moddingScreen.isActiveAndEnabled)
+                    if (extraResult.Failed)
                     {
-                        moddingScreen.WeaponUpdate();
+                        callback?.Invoke(extraResult);
                         return;
                     }
 
-                    var editBuildScreen = Singleton<CommonUI>.Instance.EditBuildScreen;
-                    if (editBuildScreen != null && editBuildScreen.isActiveAndEnabled)
+                    try
                     {
-                        editBuildScreen.WeaponUpdate();
-                        return;
-                    }
-                })));
-            });
+                        ItemUiContext.Instance.WaitOneFrame((Il2CppSystem.Action)new Action(() =>
+                        {
+                            try
+                            {
+                                InPatch = true;
+                                try
+                                {
+                                    itemController.RunNetworkTransaction(operationResult, result =>
+                                    {
+                                        callback?.Invoke(result);
 
+                                        // No real elegant way to do this, but if one of these screens is active, refresh the weapon
+                                        // This is necessary because those screens make changes and don't wait for network results, 
+                                        // and with this compound operation that's needed
+                                        var moddingScreen = Singleton<CommonUI>.Instance.WeaponModdingScreen;
+                                        if (moddingScreen != null && moddingScreen.isActiveAndEnabled)
+                                        {
+                                            moddingScreen.WeaponUpdate();
+                                            return;
+                                        }
+
+                                        var editBuildScreen = Singleton<CommonUI>.Instance.EditBuildScreen;
+                                        if (editBuildScreen != null && editBuildScreen.isActiveAndEnabled)
+                                        {
+                                            editBuildScreen.WeaponUpdate();
+                                            return;
+                                        }
+                                    });
+                                }
+                                finally
+                                {
+                                    InPatch = false;
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                callback?.Invoke(new FailedResult(ex.Message));
+                                throw;
+                            }
+                        }));
+                    }
+                    catch (Exception ex)
+                    {
+                        callback?.Invoke(new FailedResult(ex.Message));
+                        throw;
+                    }
+                });
+            }
+            finally
+            {
+                InPatch = false;
+            }
+        }
+    }
+
+    // Companion for MoveBeforeNetworkTransactionPatch: ItemController.RunNetworkTransaction is AOT-inlined into GridView.Method_Private_Task_IOperationResult_0.
+    public class MoveBeforeGridNetworkTransactionPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod()
+        {
+            const string name = "Method_Private_Task_IOperationResult_0";
+            var target = AccessTools.DeclaredMethod(typeof(GridView), name, [typeof(IOperationResult)]);
+            if (target is null || target.IsStatic || target.ReturnType != typeof(Il2CppSystem.Threading.Tasks.Task))
+            {
+                throw new MissingMethodException(typeof(GridView).FullName, $"{name}(IOperationResult)");
+            }
+
+            return target;
+        }
+
+        [PatchPrefix]
+        public static bool Prefix(GridView __instance, IOperationResult operationResult, ref Il2CppSystem.Threading.Tasks.Task __result)
+        {
+            if (MoveBeforeNetworkTransactionPatch.InPatch || operationResult == null || __instance._itemController == null)
+            {
+                return true;
+            }
+
+            MoveResult extraOperation = operationResult.GetExtraMoveOperation();
+            if (extraOperation == null)
+            {
+                return true;
+            }
+
+            var tcs = new System.Threading.Tasks.TaskCompletionSource();
+            MoveBeforeNetworkTransactionPatch.RunWithExtraMove(
+                __instance._itemController,
+                operationResult,
+                extraOperation,
+                (Callback)new Action<IResult>(_ => tcs.TrySetResult()));
+
+            __result = tcs.Task.ToIl2Cpp();
             return false;
         }
     }
@@ -407,17 +571,26 @@ public static class WeaponModdingPatches
         }
     }
 
+    // ModSlotView.ModLock is AOT-inlined into ModSlotView.SetLocked in IL2CPP.
     public class InspectLockedPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(ModSlotView), nameof(ModSlotView.ModLock));
+            return AccessTools.DeclaredMethod(
+                typeof(ModSlotView),
+                nameof(ModSlotView.SetLocked),
+                [typeof(Il2CppSystem.Collections.Generic.KeyValuePair<EModLockedState, ModSlotView.TooltipData>), typeof(Slot), typeof(Item)]);
         }
 
         // Enable context menu on normally unmoddable slots, maybe keep them gray
         [PatchPostfix]
-        public static void Postfix(ModSlotView __instance)
+        public static void Postfix(ModSlotView __instance, Il2CppSystem.Collections.Generic.KeyValuePair<EModLockedState, ModSlotView.TooltipData> lockedState)
         {
+            if (__instance.Slot == null)
+            {
+                return;
+            }
+
             if (__instance.Slot.Locked)
             {
                 // Soft armor slots - make them interactable for basic functionality (still can't be moved)
@@ -430,8 +603,13 @@ public static class WeaponModdingPatches
                 return;
             }
 
+            if (lockedState.Key == EModLockedState.ChamberUnchecked)
+            {
+                return;
+            }
+
             // Keep it grayed out and warning text if its not draggable, even if context menu is enabled
-            if (CanModify(__instance.Slot.ContainedItem, __instance.ItemController as InventoryController, out _))
+            if (CanModify(__instance.Slot, __instance.ItemController as InventoryController, out _))
             {
                 __instance._locked = false;
                 __instance._canvasGroup.alpha = 1f;
@@ -476,6 +654,13 @@ public static class WeaponModdingPatches
         {
             if (__result.Succeeded)
             {
+                return;
+            }
+
+            // Companion for ModRaidModdablePatch: Mod.get_RaidModdable is AOT-inlined into Mod.CanBeMoved.
+            if (CanApplyPatch.SuccessOverride && __result.Error is NotRaidModdableError or CannotModifyVitalInRaidError)
+            {
+                __result = true;
                 return;
             }
 
@@ -572,6 +757,7 @@ public static class WeaponModdingPatches
             public VitalPartInHandsError() : base(ClassInjector.DerivedConstructorPointer<VitalPartInHandsError>())
             {
                 ClassInjector.DerivedConstructorBody(this);
+                ClassInjector.InvokeBaseConstructor(this);
             }
 
             public override string GetLocalizedDescription()
@@ -592,6 +778,7 @@ public static class WeaponModdingPatches
             public ArmorPlatesInRaidError() : base(ClassInjector.DerivedConstructorPointer<ArmorPlatesInRaidError>())
             {
                 ClassInjector.DerivedConstructorBody(this);
+                ClassInjector.InvokeBaseConstructor(this);
             }
 
             public override string GetLocalizedDescription()
@@ -710,6 +897,17 @@ public static class WeaponModdingPatches
                         ItemName = __result.Value.ItemName
                     });
                 }
+            }
+            else if (__result.Key == EModLockedState.RaidLock &&
+                !slot.Locked &&
+                slot.ContainedItem is ArmorPlate &&
+                CanModify(slot, __instance._itemController as InventoryController, out _))
+            {
+                __result = new(EModLockedState.Unlocked, new()
+                {
+                    Error = string.Empty,
+                    ItemName = slot.ContainedItem.Name.Localized()
+                });
             }
         }
     }
@@ -1024,7 +1222,7 @@ public static class WeaponModdingPatches
             // If the slot is not a required slot, allow it (item is null here, checking the empty destination slot)
             return !slot.Required || CanModify(weapon, inventoryController, out error);
         }
-        else if (item is ArmorPlate && rootItem is Armor or Vest)
+        else if ((item is ArmorPlate || slot is ArmorSlot) && rootItem is Armor or Vest)
         {
             if (!Plugin.InRaid())
             {
