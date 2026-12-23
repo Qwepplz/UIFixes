@@ -184,7 +184,7 @@ public static class BarrelOnlyPatches
 
             public BarrelLoadAmmoInteractions(Weapon weapon, ItemUiContext itemUiContext)
             {
-                Menu = new(itemUiContext);
+                Menu = DynamicContextInteractions.Create(itemUiContext);
                 _weapon = weapon;
                 _itemUiContext = itemUiContext;
 
@@ -280,7 +280,7 @@ public static class BarrelOnlyPatches
                             return true;
                         }
 
-                        var result = await traderController.TryRunNetworkTransaction(operation);
+                        var result = await traderController.TryRunNetworkTransaction(operation).AsManaged();
                         if (result.Failed || _weapon.FreeChamberSlotsCount == 0)
                         {
                             return true;
@@ -347,7 +347,7 @@ public static class BarrelOnlyPatches
 
             if (!operation.Failed)
             {
-                await inventoryController.TryRunNetworkTransaction(operation);
+                await inventoryController.TryRunNetworkTransaction(operation).AsManaged();
                 Singleton<GUISounds>.Instance.PlayItemSound(ammoItem.ItemSound, EInventorySoundType.drop, false);
             }
 

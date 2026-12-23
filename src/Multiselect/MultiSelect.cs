@@ -287,10 +287,11 @@ public class MultiSelect
     {
         static int GridOrder(LocationInGrid loc) => 100 * loc.y + loc.x;
 
+        var firstParent = first?.ItemAddress?.Container?.ParentItem;
         var result = SelectedItems.Keys
             .Where(ic => first == null || ic.Item != first.Item)
             .OrderByDescending(ic => ic.ItemAddress is GridItemAddress)
-            .ThenByDescending(ic => first != null && first.ItemAddress.Container.ParentItem == ic.ItemAddress.Container.ParentItem)
+            .ThenByDescending(ic => firstParent != null && firstParent == ic.ItemAddress?.Container?.ParentItem)
             .ThenBy(ic => ic.ItemAddress is GridItemAddress selectedGridAddress ? GridOrder(MultiGrid.GetGridLocation(selectedGridAddress)) : 0);
 
         if (first != null && prepend)

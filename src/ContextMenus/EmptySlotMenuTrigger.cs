@@ -20,14 +20,7 @@ public class EmptySlotMenuTrigger(IntPtr pointer) : MonoBehaviour(pointer),
 
     internal static void EnablePatches()
     {
-        ClassInjector.RegisterTypeInIl2Cpp<EmptySlotMenuTrigger>(new RegisterTypeOptions
-        {
-            Interfaces = new Il2CppInterfaceCollection(new[]
-            {
-                typeof(IPointerClickHandler), typeof(IPointerDownHandler), typeof(IPointerUpHandler),
-                typeof(IPointerEnterHandler), typeof(IPointerExitHandler)
-            })
-        });
+        ClassInjector.RegisterTypeInIl2Cpp<EmptySlotMenuTrigger>();
         new SlotGraphicsPatch().Enable();
         new ModSlotShowPatch().Enable();
         new SlotClosePatch().Enable();
