@@ -1,10 +1,12 @@
 ﻿using System;
 using System.Linq;
+using System.Runtime.Loader;
 using BepInEx;
 using BepInEx.Logging;
 using BepInEx.Unity.IL2CPP;
 using Comfort.Common;
 using EFT;
+using EFT.Communications;
 using SPTushonka.Reflection.Patching;
 using TMPro;
 using UnityEngine.EventSystems;
@@ -13,8 +15,10 @@ namespace UIFixes;
 
 [BepInPlugin("com.tyfon.uifixes", PluginInfo.PLUGIN_NAME, PluginInfo.PLUGIN_VERSION)]
 [BepInDependency("com.lacyway.mc", BepInDependency.DependencyFlags.SoftDependency)]
+[BepInDependency("com.fika.core", BepInDependency.DependencyFlags.SoftDependency)]
+[BepInDependency("com.fika.headless", BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("com.sptushonka.core", BepInDependency.DependencyFlags.HardDependency)]
-[BepInDependency("com.bepis.bepinex.configurationmanager", BepInDependency.DependencyFlags.HardDependency)]
+[BepInDependency("com.bepis.bepinex.configurationmanager", BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BasePlugin
 {
     public static Plugin Instance;
@@ -25,7 +29,27 @@ public class Plugin : BasePlugin
     {
         Instance = this;
 
+        var fikaSync = LoadFikaSync();
+        if (fikaSync?.GetProperty("IsHeadless").GetValue(null) is true)
+        {
+            Settings.BindRaidRules(Config);
+            InitFikaSync(fikaSync);
+            EnablePatchGroup(nameof(WeaponModdingPatches), WeaponModdingPatches.EnableRaidRules);
+            EnablePatchGroup(nameof(ModifyUnsearchedContainerPatch), () => new ModifyUnsearchedContainerPatch().Enable());
+            ModulePatch.Summarise("UIFixes");
+            return;
+        }
+
+        LoadPlayer(fikaSync);
+    }
+
+    private void LoadPlayer(Type fikaSync)
+    {
         Settings.Init(Config);
+        if (fikaSync is not null)
+        {
+            InitFikaSync(fikaSync);
+        }
 
         bool transactionsReady = EnablePatchGroup(nameof(NetworkTransactionWatcher), NetworkTransactionWatcher.Enable);
         EnablePatchGroup(nameof(ConfirmDialogKeysPatches), ConfirmDialogKeysPatches.Enable);
@@ -120,6 +144,68 @@ public class Plugin : BasePlugin
         EnablePatchGroup(nameof(ServicesPatches), ServicesPatches.Enable);
         ModulePatch.Summarise("UIFixes");
         IL2CPPChainloader.Instance.Finished += CheckForOldInterop;
+    }
+
+    private Type LoadFikaSync()
+    {
+        if (!IL2CPPChainloader.Instance.Plugins.TryGetValue("com.fika.core", out var fika) || fika.Instance is null)
+        {
+            return null;
+        }
+
+        if (fika.Metadata.Version.ToString() != "3.0.0")
+        {
+            Log.LogWarning($"UIFixes Fika sync requires Fika 3.0.0. Loaded version: {fika.Metadata.Version}.");
+            return null;
+        }
+
+        var assembly = typeof(Plugin).Assembly;
+        using var resource = assembly.GetManifestResourceStream("Tyfon.UIFixes.Net.dll");
+        var module = AssemblyLoadContext.GetLoadContext(assembly).LoadFromStream(resource);
+        var sync = module.GetType("UIFixes.Fika.Sync", throwOnError: true);
+        Log.LogInfo("UIFixes Fika module loaded.");
+        return sync;
+    }
+
+    private void InitFikaSync(Type sync)
+    {
+        var initialize = sync.GetMethod("Init").CreateDelegate<
+            Func<string, Func<(byte, byte)>, Action<bool>, Action<byte, string, byte, byte>, Action, Action>>();
+        Action broadcastRules = initialize(PluginInfo.PLUGIN_VERSION, Settings.ReadLocalRaidRules,
+            Settings.SetFikaGuest, ReceiveRaidRules, WarnIfRaidRulesMissing);
+
+        Config.SettingChanged += (_, args) =>
+        {
+            if (args.ChangedSetting.IsSynced())
+            {
+                broadcastRules();
+            }
+        };
+    }
+
+    private void ReceiveRaidRules(byte protocol, string version, byte weapon, byte unsearched)
+    {
+        if (version != PluginInfo.PLUGIN_VERSION)
+        {
+            WarnRaidRules($"UIFixes rules version mismatch. Client: {PluginInfo.PLUGIN_VERSION}, host: {version}.");
+            return;
+        }
+
+        Settings.ReceiveRaidRules(protocol, version, weapon, unsearched);
+    }
+
+    private void WarnIfRaidRulesMissing()
+    {
+        if (!Settings.HasHostRaidRules)
+        {
+            WarnRaidRules("UIFixes did not receive valid raid rules from the Fika host.");
+        }
+    }
+
+    private void WarnRaidRules(string message)
+    {
+        Log.LogWarning(message);
+        NotificationManager.DisplayWarningNotification(message, ENotificationDurationType.Long);
     }
 
     private bool EnablePatchGroup(string name, Action enable)

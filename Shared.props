@@ -20,7 +20,7 @@
     </MSBuild>
 
     <PropertyGroup>
-      <_SinglePlayerDist>$(_UIFixesRoot)dist</_SinglePlayerDist>
+      <_SinglePlayerDist Condition="'$(_SinglePlayerDist)' == ''">$(_UIFixesRoot)dist</_SinglePlayerDist>
       <_SinglePlayerStage>$(_SinglePlayerDist)\stage-$([System.Guid]::NewGuid())</_SinglePlayerStage>
     </PropertyGroup>
 
@@ -33,7 +33,7 @@
     <Copy SourceFiles="@(_SinglePlayerServerOutput)"
       DestinationFolder="$(_SinglePlayerStage)\SPT_Runtime\user\mods\%(_SinglePlayerServerOutput.Filename)" />
     <ZipDirectory SourceDirectory="$(_SinglePlayerStage)"
-      DestinationFile="$(_SinglePlayerDist)\$(TargetName.Replace('.', '-'))-$(Version).zip" Overwrite="true" />
+      DestinationFile="$(_SinglePlayerDist)\$(TargetName.Replace('.', '-'))-$(Version).zip" Overwrite="false" />
     <RemoveDir Directories="$(_SinglePlayerStage)" />
     <OnError ExecuteTargets="_CleanSinglePlayerStage" />
   </Target>

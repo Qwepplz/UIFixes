@@ -1,10 +1,5 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
-using BepInEx.Configuration;
-using Comfort.Common;
 using EFT;
-using EFT.Communications;
 using Fika.Core.Main.Utils;
 using Fika.Core.Modding;
 using Fika.Core.Modding.Events;
@@ -16,121 +11,142 @@ namespace UIFixes.Fika;
 
 public static class Sync
 {
-    private static readonly Dictionary<ConfigEntryBase, string> OriginalSettings = [];
+    public static bool IsHeadless => FikaBackendUtils.IsHeadless;
 
-    private static bool ConfigReceived;
-
-    public static void Init()
+    public static Action Init(string version, Func<(byte Weapon, byte Unsearched)> readHost,
+        Action<bool> setGuest, Action<byte, string, byte, byte> receive, Action onGuestRaidStarted)
     {
-        Plugin.Instance.Logger.LogInfo("Fika detected, initializing settings sync");
+        IFikaNetworkManager manager = null;
+        NetPeer hostPeer = null;
 
-        // Calling new Action() myself is required. Otherwise the compiler will generate a static class to cache the action, and that class
-        // is walked by tarkov at load, forcing a fika dll load, which pukes when fika is missing!
-        FikaEventDispatcher.SubscribeEvent(new Action<FikaNetworkManagerCreatedEvent>(OnFikaNetworkManagerCreated));
-        FikaEventDispatcher.SubscribeEvent(new Action<PeerConnectedEvent>(OnPeerConnected));
-        FikaEventDispatcher.SubscribeEvent(new Action<FikaRaidStartedEvent>(OnRaidStarted));
-        FikaEventDispatcher.SubscribeEvent(new Action<FikaGameEndedEvent>(OnGameEnded));
-    }
+        FikaEventDispatcher.SubscribeEvent<FikaNetworkManagerCreatedEvent>(OnManagerCreated);
+        FikaEventDispatcher.SubscribeEvent<FikaNetworkManagerDestroyedEvent>(OnManagerDestroyed);
+        return BroadcastRules;
 
-    private static void OnPeerConnected(PeerConnectedEvent ev)
-    {
-        if (!FikaBackendUtils.IsServer)
+        bool IsCurrent(IFikaNetworkManager candidate)
         {
-            return;
+            return ReferenceEquals(manager, candidate) && ReferenceEquals(FikaGlobals.NetworkManager, candidate);
         }
 
-        var settings = Settings.SyncedConfigs().Select(configEntry => configEntry.GetSerializedValue());
-        ConfigPacket packet = new(PluginInfo.PLUGIN_VERSION, [.. settings]);
-
-        Plugin.Instance.Logger.LogInfo($"Peer connected; sending Fika sync packet to peer {ev.Peer.Id}");
-        Singleton<FikaServer>.Instance.SendDataToPeer(ref packet, DeliveryMethod.ReliableUnordered, ev.Peer);
-    }
-
-    private static void OnFikaNetworkManagerCreated(FikaNetworkManagerCreatedEvent ev)
-    {
-        switch (ev.Manager)
+        RaidRulesPacket ReadPacket()
         {
-            case FikaServer server:
-                // Manual call to new EventHandler() required, see comment above about new Action.
-                Plugin.Instance.Config.SettingChanged += new EventHandler<SettingChangedEventArgs>(OnServerSettingChanged);
-                break;
-            case FikaClient client:
-                client.RegisterPacket(new Action<ConfigPacket>(HandlePacketClient));
-                break;
-        }
-    }
-
-    private static void OnServerSettingChanged(object sender, SettingChangedEventArgs args)
-    {
-        if (!args.ChangedSetting.IsSynced())
-        {
-            return;
+            var (weapon, unsearched) = readHost();
+            return new RaidRulesPacket(version, weapon, unsearched);
         }
 
-        var settings = Settings.SyncedConfigs().Select(configEntry => configEntry.GetSerializedValue());
-        ConfigPacket packet = new(PluginInfo.PLUGIN_VERSION, [.. settings]);
-
-        Plugin.Instance.Logger.LogInfo("Synced setting changed; sending Fika sync packet to all peers");
-        Singleton<FikaServer>.Instance.SendData(ref packet, DeliveryMethod.ReliableUnordered);
-    }
-
-    private static void OnRaidStarted(FikaRaidStartedEvent ev)
-    {
-        if (!ev.IsServer && !ConfigReceived)
+        void BroadcastRules()
         {
-            Plugin.Instance.Logger.LogError("Fika sync config not received! UI Fixes missing from host?");
-            NotificationManager.DisplayWarningNotification("UI Fixes sync failed! UI Fixes is required on host", ENotificationDurationType.Long);
-        }
-    }
-
-    private static void OnGameEnded(FikaGameEndedEvent ev)
-    {
-        if (ev.ExitStatus == ExitStatus.Transit)
-        {
-            return;
-        }
-
-        if (ev.IsServer)
-        {
-            Plugin.Instance.Config.SettingChanged -= new EventHandler<SettingChangedEventArgs>(OnServerSettingChanged);
-        }
-        else
-        {
-            foreach (var (config, originalValue) in OriginalSettings)
+            if (manager is FikaServer server && IsCurrent(server))
             {
-                config.SetReadonly(false);
-                config.SetSerializedValue(originalValue);
+                var packet = ReadPacket();
+                server.SendData(ref packet, DeliveryMethod.ReliableOrdered);
+            }
+        }
+
+        void OnManagerCreated(FikaNetworkManagerCreatedEvent ev)
+        {
+            if (ReferenceEquals(manager, ev.Manager) || !ReferenceEquals(FikaGlobals.NetworkManager, ev.Manager))
+            {
+                return;
             }
 
-            OriginalSettings.Clear();
+            ClearSession();
 
-            ConfigReceived = false;
-        }
-    }
-
-    private static void HandlePacketClient(ConfigPacket packet)
-    {
-        Plugin.Instance.Logger.LogInfo("Fika sync config received");
-        ConfigReceived = true;
-
-        if (packet.Version != PluginInfo.PLUGIN_VERSION)
-        {
-            Plugin.Instance.Logger.LogError($"UIFixes version mismatch: your client has {PluginInfo.PLUGIN_VERSION}, host has {packet.Version}");
-            NotificationManager.DisplayWarningNotification($"UIFixes version mismatch! You: {PluginInfo.PLUGIN_VERSION}, Host: {packet.Version}", ENotificationDurationType.Long);
-            return;
-        }
-
-        foreach (var (config, value) in Settings.SyncedConfigs().Zip(packet.Settings, (key, value) => (key, value)))
-        {
-            if (!OriginalSettings.ContainsKey(config))
+            if (ev.Manager is FikaServer server)
             {
-                OriginalSettings[config] = config.GetSerializedValue();
+                server.RegisterPacket<RaidRulesPacket>(_ => { });
+            }
+            else if (ev.Manager is FikaClient client)
+            {
+                client.RegisterPacket<RaidRulesPacket, NetPeer>((packet, peer) =>
+                {
+                    if (IsCurrent(client) && ReferenceEquals(hostPeer, peer) && packet.Protocol != 0)
+                    {
+                        receive(packet.Protocol, packet.Version, packet.Weapon, packet.Unsearched);
+                    }
+                });
+                setGuest(true);
             }
 
-            config.SetSerializedValue(value);
-            config.SetReadonly(true, "Set by Fika host");
+            manager = ev.Manager;
+            FikaEventDispatcher.SubscribeEvent<PeerConnectedEvent>(OnPeerConnected);
+            FikaEventDispatcher.SubscribeEvent<PeerDisconnectedEvent>(OnPeerDisconnected);
+            FikaEventDispatcher.SubscribeEvent<FikaRaidStartedEvent>(OnRaidStarted);
+            FikaEventDispatcher.SubscribeEvent<FikaGameEndedEvent>(OnGameEnded);
         }
 
-        NotificationManager.DisplayMessageNotification("UIFixes configuration synced from host");
+        void OnPeerConnected(PeerConnectedEvent ev)
+        {
+            if (!IsCurrent(ev.NetworkManager))
+            {
+                return;
+            }
+
+            if (ev.NetworkManager is FikaServer server)
+            {
+                var packet = ReadPacket();
+                server.SendDataToPeer(ref packet, DeliveryMethod.ReliableOrdered, ev.Peer);
+            }
+            else if (ev.NetworkManager is FikaClient && !ReferenceEquals(hostPeer, ev.Peer))
+            {
+                hostPeer = ev.Peer;
+                setGuest(true);
+            }
+        }
+
+        void OnPeerDisconnected(PeerDisconnectedEvent ev)
+        {
+            if (manager is FikaClient && IsCurrent(ev.NetworkManager) && ReferenceEquals(hostPeer, ev.Peer))
+            {
+                hostPeer = null;
+                setGuest(true);
+            }
+        }
+
+        void OnRaidStarted(FikaRaidStartedEvent ev)
+        {
+            if (!ev.IsServer && manager is FikaClient client && IsCurrent(client))
+            {
+                onGuestRaidStarted();
+            }
+        }
+
+        void OnGameEnded(FikaGameEndedEvent ev)
+        {
+            if (manager is not null && IsCurrent(manager) &&
+                ev.IsServer == (manager is FikaServer) && ev.ExitStatus != ExitStatus.Transit)
+            {
+                ClearSession();
+            }
+        }
+
+        void OnManagerDestroyed(FikaNetworkManagerDestroyedEvent ev)
+        {
+            if (ReferenceEquals(manager, ev.Manager))
+            {
+                ClearSession();
+            }
+        }
+
+        void ClearSession()
+        {
+            if (manager is null)
+            {
+                return;
+            }
+
+            bool wasGuest = manager is FikaClient;
+            manager = null;
+            hostPeer = null;
+            FikaEventDispatcher.UnsubscribeEvent<PeerConnectedEvent>(OnPeerConnected);
+            FikaEventDispatcher.UnsubscribeEvent<PeerDisconnectedEvent>(OnPeerDisconnected);
+            FikaEventDispatcher.UnsubscribeEvent<FikaRaidStartedEvent>(OnRaidStarted);
+            FikaEventDispatcher.UnsubscribeEvent<FikaGameEndedEvent>(OnGameEnded);
+
+            if (wasGuest)
+            {
+                setGuest(false);
+            }
+        }
     }
 }

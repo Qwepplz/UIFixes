@@ -16,7 +16,7 @@ public class ModifyUnsearchedContainerPatch : ModulePatch
     [PatchPostfix]
     public static void Postfix(ref Error error, ref bool __result)
     {
-        if (!Settings.AddToUnsearchedContainers.Value)
+        if (!Settings.EffectiveAddToUnsearchedContainers)
         {
             return;
         }

@@ -9,6 +9,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "UIFixes.Test", "UIFixes.Tes
 EndProject
 Project("{CFE2A86A-9121-468D-8544-CAA9A43F344F}") = "UIFixes.Server", "UIFixes.Server\UIFixes.Server.csproj", "{1EE03F69-A427-4BE7-BCD5-62EBD99595C7}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "UIFixes.Net", "UIFixes.Net\UIFixes.Net.csproj", "{EB63ACB6-8E07-458B-B60D-44BDF6926A1B}"
+EndProject
 
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -28,6 +30,10 @@ Global
 		{1EE03F69-A427-4BE7-BCD5-62EBD99595C7}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{1EE03F69-A427-4BE7-BCD5-62EBD99595C7}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{1EE03F69-A427-4BE7-BCD5-62EBD99595C7}.Release|Any CPU.Build.0 = Release|Any CPU
+		{EB63ACB6-8E07-458B-B60D-44BDF6926A1B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EB63ACB6-8E07-458B-B60D-44BDF6926A1B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EB63ACB6-8E07-458B-B60D-44BDF6926A1B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EB63ACB6-8E07-458B-B60D-44BDF6926A1B}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

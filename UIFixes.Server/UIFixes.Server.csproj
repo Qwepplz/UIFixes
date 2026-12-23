@@ -13,10 +13,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="SPTushonka.Common" Version="[5.0.0-pre.202612181427]" IncludeAssets="compile" PrivateAssets="all" />
-    <PackageReference Include="SPTushonka.DI" Version="[5.0.0-pre.202612181427]" IncludeAssets="compile" PrivateAssets="all" />
-    <PackageReference Include="SPTushonka.Reflection" Version="[5.0.0-pre.202612181427]" IncludeAssets="compile" PrivateAssets="all" />
-    <PackageReference Include="SPTushonka.Server.Core" Version="[5.0.0-pre.202612181427]" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="SPTushonka.Common" Version="[5.0.0]" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="SPTushonka.DI" Version="[5.0.0]" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="SPTushonka.Reflection" Version="[5.0.0]" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="SPTushonka.Server.Core" Version="[5.0.0]" IncludeAssets="compile" PrivateAssets="all" />
   </ItemGroup>
 
 </Project>

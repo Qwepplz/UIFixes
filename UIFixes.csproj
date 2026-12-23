@@ -15,8 +15,19 @@
 
 
   <ItemGroup>
-    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="[6.0.0-be.86]" IncludeAssets="compile" PrivateAssets="all" />
-    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="[1.3.5.1-48982.7]" IncludeAssets="compile" PrivateAssets="all" />
+    <InternalsVisibleTo Include="UIFixes.Test" />
+    <ProjectReference Include="UIFixes.Net\UIFixes.Net.csproj" ReferenceOutputAssembly="false" OutputItemType="_FikaModule" />
+  </ItemGroup>
+
+  <Target Name="EmbedFikaModule" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveProjectReferences">
+    <ItemGroup>
+      <EmbeddedResource Include="@(_FikaModule)" LogicalName="Tyfon.UIFixes.Net.dll" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="[6.0.0-be.94]" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="[1.3.5.1-48982.8]" IncludeAssets="compile" PrivateAssets="all" />
     <PackageReference Include="BepInEx.PluginInfoProps" Version="1.1.0" PrivateAssets="all" />
   </ItemGroup>
 

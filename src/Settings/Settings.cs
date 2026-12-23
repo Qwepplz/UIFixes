@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using BepInEx.Configuration;
 using BepInEx.Unity.IL2CPP;
@@ -231,19 +232,94 @@ internal partial class Settings
 
     public static List<ConfigEntryBase> AllConfigs = [];
 
+    private static readonly RaidRules ActiveRaidRules = new(PluginInfo.PLUGIN_VERSION);
+    private static Action RestoreRaidRulesDisplay;
+
+    internal static bool HasHostRaidRules => ActiveRaidRules.HasHostRules;
+
+    internal static ModRaidWeapon EffectiveModifyRaidWeapons => (ModRaidWeapon)GetEffectiveRaidRules().Weapon;
+    internal static bool EffectiveAddToUnsearchedContainers => GetEffectiveRaidRules().Unsearched != 0;
+
+    internal static (byte Weapon, byte Unsearched) ReadLocalRaidRules()
+    {
+        return (RaidRules.EncodeLocalWeaponRule(ModifyRaidWeapons.Value), AddToUnsearchedContainers.Value ? (byte)1 : (byte)0);
+    }
+
+    private static (byte Weapon, byte Unsearched) GetEffectiveRaidRules()
+    {
+        var (weapon, unsearched) = ReadLocalRaidRules();
+        return ActiveRaidRules.Effective(weapon, unsearched);
+    }
+
+    internal static void ReceiveRaidRules(byte protocol, string version, byte weapon, byte unsearched)
+    {
+        ActiveRaidRules.Receive(protocol, version, weapon, unsearched);
+    }
+
+    internal static void SetFikaGuest(bool active)
+    {
+        ActiveRaidRules.SetGuest(active);
+        if (active == (RestoreRaidRulesDisplay is not null))
+        {
+            return;
+        }
+
+        if (active)
+        {
+            foreach (var config in SyncedConfigs())
+            {
+                Func<object> readValue = config == ModifyRaidWeapons
+                    ? () => EffectiveModifyRaidWeapons
+                    : () => EffectiveAddToUnsearchedContainers;
+                RestoreRaidRulesDisplay += config.ShowReadonlyValue(readValue,
+                    () => HasHostRaidRules ? "Set by Fika host" : "Waiting for Fika host");
+            }
+        }
+        else
+        {
+            RestoreRaidRulesDisplay();
+            RestoreRaidRulesDisplay = null;
+        }
+
+        RefreshConfigDisplay();
+    }
+
     public static IEnumerable<ConfigEntryBase> SyncedConfigs()
     {
         return AllConfigs.Where(c => c.IsSynced());
     }
 
-    public static ConfigurationManager.ConfigurationManager ConfigManager { get; set; }
+    private static Action RefreshConfigWindow;
 
-    // Categories
+    internal static void RefreshConfigDisplay()
+    {
+        RefreshConfigWindow?.Invoke();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Action GetConfigWindowRefresh(object plugin)
+    {
+        var manager = plugin as ConfigurationManager.ConfigurationManager;
+        return () =>
+        {
+            if (manager is { DisplayingWindow: true })
+            {
+                manager.BuildSettingList();
+            }
+        };
+    }
+
     public static void Init(ConfigFile config)
     {
         var configEntries = AllConfigs;
 
-        ConfigManager = IL2CPPChainloader.Instance.Plugins["com.bepis.bepinex.configurationmanager"].Instance as ConfigurationManager.ConfigurationManager;
+        if (IL2CPPChainloader.Instance.Plugins.TryGetValue("com.bepis.bepinex.configurationmanager", out var configManager) &&
+            configManager.Instance is not null)
+        {
+            RefreshConfigWindow = GetConfigWindowRefresh(configManager.Instance);
+        }
+
+        BindRaidRules(config);
 
         // Interface
         configEntries.Add(KeepMessagesOpen = config.Bind(
@@ -500,14 +576,7 @@ internal partial class Settings
                 null,
                 new ConfigurationManagerAttributes { })));
 
-        configEntries.Add(ModifyRaidWeapons = config.Bind(
-            Section.Gameplay,
-            "Modify Weapons In Raid",
-            ModRaidWeapon.Never,
-            new ConfigDescription(
-                "When to enable the modification of vital parts of unequipped weapons, in raid",
-                null,
-                new ConfigurationManagerAttributes { Synced = true })));
+        configEntries.Add(ModifyRaidWeapons);
 
         configEntries.Add(ModifyEquippedPlates = config.Bind(
             Section.Gameplay,
@@ -1004,14 +1073,7 @@ internal partial class Settings
                 new ConfigurationManagerAttributes { })));
 
         // Containers
-        configEntries.Add(AddToUnsearchedContainers = config.Bind(
-            Section.Containers,
-            "Allow Adding to Unsearched Containers",
-            false,
-            new ConfigDescription(
-                "Allow items to be placed into unsearched containers",
-                null,
-                new ConfigurationManagerAttributes { Synced = true })));
+        configEntries.Add(AddToUnsearchedContainers);
 
         configEntries.Add(ReorderGrids = config.Bind(
             Section.Containers,
@@ -1524,6 +1586,27 @@ internal partial class Settings
         SwapImpossibleContainers.DependOn(SwapItems, false);
 
         PrioritizeSmallerGrids.DependOn(ReorderGrids, false);
+    }
+
+    internal static void BindRaidRules(ConfigFile config)
+    {
+        ModifyRaidWeapons = config.Bind(
+            Section.Gameplay,
+            "Modify Weapons In Raid",
+            ModRaidWeapon.Never,
+            new ConfigDescription(
+                "When to enable the modification of vital parts of unequipped weapons, in raid",
+                null,
+                new ConfigurationManagerAttributes { Synced = true }));
+
+        AddToUnsearchedContainers = config.Bind(
+            Section.Containers,
+            "Allow Adding to Unsearched Containers",
+            false,
+            new ConfigDescription(
+                "Allow items to be placed into unsearched containers",
+                null,
+                new ConfigurationManagerAttributes { Synced = true }));
     }
 
     private static void BindPreferences(ConfigFile config)

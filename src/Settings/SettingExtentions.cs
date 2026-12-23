@@ -59,10 +59,7 @@ public static class SettingExtensions
             //attributes.DispName = value ? $"<color=grey>{configEntry.Definition.Key}</color>" : configEntry.Definition.Key;
             attributes.CustomDrawer = value ? MakeDisabledDrawer(explanation) : null;
 
-            if (Settings.ConfigManager.DisplayingWindow)
-            {
-                Settings.ConfigManager.BuildSettingList();
-            }
+            Settings.RefreshConfigDisplay();
         }
     }
 
@@ -134,25 +131,38 @@ public static class SettingExtensions
         }
     }
 
+    internal static Action ShowReadonlyValue(this ConfigEntryBase config, Func<object> readValue, Func<string> explanation)
+    {
+        var attributes = config.GetAttributes();
+        var originalReadOnly = attributes.ReadOnly;
+        var originalDrawer = attributes.CustomDrawer;
+
+        attributes.ReadOnly = true;
+        attributes.CustomDrawer = _ => DrawDisabledValue(readValue(), explanation());
+
+        return () =>
+        {
+            attributes.ReadOnly = originalReadOnly;
+            attributes.CustomDrawer = originalDrawer;
+        };
+    }
+
     private static Action<ConfigEntryBase> MakeDisabledDrawer(string explanation)
     {
-        // if (explanation.Length > 30)
-        // {
-        //     explanation = explanation[..30] + "...";
-        // }
+        return config => DrawDisabledValue(config.BoxedValue, explanation);
+    }
 
-        return config =>
+    private static void DrawDisabledValue(object setting, string explanation)
+    {
+        string value = setting switch
         {
-            string value = config.BoxedValue switch
-            {
-                bool b => b ? "Enabled" : "Disabled",
-                Enum e => GetEnumDisplayValue(e),
-                _ => config.BoxedValue.ToString()
-            };
-
-            var reason = string.IsNullOrEmpty(explanation) ? "" : $" ({explanation})";
-            GUILayout.Label($"<color=grey>{value}{reason}</color>", GUILayout.ExpandWidth(true));
+            bool b => b ? "Enabled" : "Disabled",
+            Enum e => GetEnumDisplayValue(e),
+            _ => setting.ToString(),
         };
+
+        var reason = string.IsNullOrEmpty(explanation) ? "" : $" ({explanation})";
+        GUILayout.Label($"<color=grey>{value}{reason}</color>", GUILayout.ExpandWidth(true));
     }
 
     private static string GetEnumDisplayValue(Enum value)

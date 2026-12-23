@@ -34,15 +34,9 @@ public static class WeaponModdingPatches
 
         new ModEquippedPatch().Enable();
         new InspectLockedPatch().Enable();
-        new MoveCanExecutePatch().Enable();
-        new ModCanBeMovedPatch().Enable();
-        CanDetachPatch.RegisterErrors();
-        new CanDetachPatch().Enable();
-        new CanApplyPatch().Enable();
+        EnableRaidRules();
         new LockedStatePatch().Enable();
         new ArmorSlotAcceptRaidPatch().Enable();
-        new ModRaidModdablePatch().Enable();
-        new EmptyVitalPartsPatch().Enable();
 
         new InAssemblePatch().Enable();
         new LongerFullIdPatch().Enable();
@@ -52,6 +46,17 @@ public static class WeaponModdingPatches
 
         new FindItemBodyPatch().Enable();
         new AssembleTooltipPatch().Enable();
+    }
+
+    internal static void EnableRaidRules()
+    {
+        new MoveCanExecutePatch().Enable();
+        new ModCanBeMovedPatch().Enable();
+        CanDetachPatch.RegisterErrors();
+        new CanDetachPatch().Enable();
+        new CanApplyPatch().Enable();
+        new ModRaidModdablePatch().Enable();
+        new EmptyVitalPartsPatch().Enable();
     }
 
     public class ResizeData
@@ -506,7 +511,7 @@ public static class WeaponModdingPatches
         [PatchPostfix]
         public static void Postfix(Item item, ItemAddress to, ItemController itemController, ref Option<None> __result)
         {
-            if (item is not Mod && item is not ArmorPlate)
+            if (item is not Mod && !(item is ArmorPlate && Settings.ModifyEquippedPlates is not null))
             {
                 return;
             }
@@ -517,7 +522,7 @@ public static class WeaponModdingPatches
             if (canModify == __result.Succeeded)
             {
                 // In agreement, just check the error is best to show
-                if (Settings.ModifyRaidWeapons.Value == ModRaidWeapon.WithTool &&
+                if (Settings.EffectiveModifyRaidWeapons == ModRaidWeapon.WithTool &&
                     (__result.Error is NotRaidModdableError || __result.Error is CannotModifyVitalInRaidError))
                 {
                     // Double check this is an unequipped weapon
@@ -667,7 +672,7 @@ public static class WeaponModdingPatches
             bool equipped = itemController is InventoryController inventoryController && inventoryController.ID == weapon.Owner.ID && inventoryController.IsItemEquipped(weapon);
 
             // If setting is multitool, may need to change some errors
-            if (!equipped && Settings.ModifyRaidWeapons.Value == ModRaidWeapon.WithTool)
+            if (!equipped && Settings.EffectiveModifyRaidWeapons == ModRaidWeapon.WithTool)
             {
                 if (__result.Error is NotRaidModdableError || __result.Error is CannotModifyVitalInRaidError)
                 {
@@ -1042,7 +1047,7 @@ public static class WeaponModdingPatches
         // Can't modify weapon in player's hands
         if (inventoryController != null && inventoryController.ID == weapon.Owner.ID && inventoryController.IsItemEquipped(weapon))
         {
-            if (Plugin.InRaid() || !Settings.ModifyEquippedWeapons.Value)
+            if (Plugin.InRaid() || Settings.ModifyEquippedWeapons?.Value != true)
             {
                 error = "Vital mod weapon in hands";
                 return false;
@@ -1055,13 +1060,13 @@ public static class WeaponModdingPatches
             return true;
         }
 
-        if (Settings.ModifyRaidWeapons.Value == ModRaidWeapon.Never)
+        if (Settings.EffectiveModifyRaidWeapons == ModRaidWeapon.Never)
         {
             error = "Inventory Errors/Not moddable in raid";
             return false;
         }
 
-        if (Settings.ModifyRaidWeapons.Value == ModRaidWeapon.WithTool)
+        if (Settings.EffectiveModifyRaidWeapons == ModRaidWeapon.WithTool)
         {
             bool hasMultitool = inventoryController != null &&
                 inventoryController.Inventory.Equipment.GetAllItems().Any(i => i.Template.IsChildOf(MultitoolTypeId));
