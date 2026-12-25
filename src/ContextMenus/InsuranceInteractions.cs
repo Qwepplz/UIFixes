@@ -11,7 +11,7 @@ namespace UIFixes;
 
 public sealed class InsuranceInteractions(IEnumerable<Item> items, ItemUiContext uiContext, int playerRubles)
 {
-    public ContextInteractions<EItemInfoButton> Menu { get; } = new(uiContext);
+    public ContextInteractions<EItemInfoButton> Menu { get; } = DynamicContextInteractions.Create(uiContext);
 
     private readonly InsuranceCompany _insurance = uiContext.Session.InsuranceCompany;
     private readonly List<Item> _items = [.. items];

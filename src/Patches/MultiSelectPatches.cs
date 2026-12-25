@@ -928,6 +928,7 @@ public static class MultiSelectPatches
             public DisplayableErrorWrapper(InventoryError error) : base(ClassInjector.DerivedConstructorPointer<DisplayableErrorWrapper>())
             {
                 ClassInjector.DerivedConstructorBody(this);
+                ClassInjector.InvokeBaseConstructor(this);
                 this.error = error;
             }
 
@@ -972,6 +973,7 @@ public static class MultiSelectPatches
 
             InPatch = true;
             DisableMerge = targetItemContext == null;
+            MultiGrid.Cache(__instance);
 
             LocationInGrid hoveredLocation = __instance.CalculateItemLocation(itemContext);
             GridItemAddress hoveredAddress = new Grid.ProtectedGridItemAddress(__instance.Grid, hoveredLocation);
@@ -982,69 +984,102 @@ public static class MultiSelectPatches
                 targetItemContext = new DefaultItemContext(__instance.Grid.ParentItem, EItemViewType.Empty);
             }
 
+            // Snapshot dragged state and materialize the sorted list before the first async move mutates SelectedItems or OnEndDrag disposes itemContext
+            var draggedItem = itemContext.Item;
+            var draggedOriginAddress = itemContext.ItemAddress as GridItemAddress;
+            var draggedCursorPosition = itemContext.CursorPosition;
+            var draggedItemPosition = itemContext.ItemPosition;
+            var itemsToMove = MultiSelect.SortedItemContexts(itemContext).ToList();
+
             var serializer = MultiSelect.CreateTaskSerializer(__instance.gameObject);
             bool firstDrop = true;
             var task = serializer.Initialize(
-                MultiSelect.SortedItemContexts(itemContext),
+                itemsToMove,
                 async selectedItemContext =>
                 {
-                    FindOrigin = GetTargetGridAddress(itemContext, selectedItemContext, hoveredAddress);
+                    FindOrigin = GetTargetGridAddress(draggedItem, draggedOriginAddress, selectedItemContext, hoveredAddress);
                     FindVerticalFirst = selectedItemContext.ItemRotation == ItemRotation.Vertical;
 
                     ItemContext dropTarget = targetItemContext;
-                    if (!firstDrop && (dropTarget?.Searched != true || dropTarget.Item == null) && !SwapPatches.IsForceSwapPressed())
+                    DefaultItemContext syntheticDropTarget = null;
+                    if (!firstDrop)
                     {
-                        ItemContext container = __instance.SourceContext;
-                        if (container?.Searched == true && container.Item != null && container.Item == __instance.Grid.ParentItem)
+                        selectedItemContext.SetPosition(draggedCursorPosition, draggedItemPosition);
+
+                        if ((dropTarget?.Searched != true || dropTarget.Item == null) && !SwapPatches.IsForceSwapPressed())
                         {
-                            dropTarget = container;
+                            ItemContext container = __instance.SourceContext;
+                            if (container?.Searched == true && container.Item != null && container.Item == __instance.Grid.ParentItem)
+                            {
+                                dropTarget = container;
+                            }
+                            else if (__instance.Grid?.ParentItem != null)
+                            {
+                                syntheticDropTarget = __instance.SourceContext != null
+                                    ? DefaultItemContext.CreateChildFrom(__instance.Grid.ParentItem, __instance.SourceContext)
+                                    : new DefaultItemContext(__instance.Grid.ParentItem, EItemViewType.Inventory);
+                                syntheticDropTarget.Searched = true;
+                                dropTarget = syntheticDropTarget;
+                            }
                         }
                     }
 
                     firstDrop = false;
 
-                    // Depending on a bunch of stuff and special cases for bullets, need to await different things
-                    if (!Plugin.InRaid() || selectedItemContext.Item is not Ammo)
+                    try
                     {
-                        using var watcher = NetworkTransactionWatcher.WatchNext();
-                        await __instance.AcceptItem(selectedItemContext, dropTarget);
-
-                        // I have no way of knowing that AcceptItem succeeded - it doesn't wait
-                        // To allow partial success, there will be failures
-                        // The network call should have least started by now in the success case
-                        if (watcher.Started())
+                        // Depending on a bunch of stuff and special cases for bullets, need to await different things
+                        if (!Plugin.InRaid() || selectedItemContext.Item is not Ammo)
                         {
-                            await watcher.Task;
+                            using var watcher = NetworkTransactionWatcher.WatchNext();
+                            await __instance.AcceptItem(selectedItemContext, dropTarget).AsManaged();
+
+                            // I have no way of knowing that AcceptItem succeeded - it doesn't wait
+                            // To allow partial success, there will be failures
+                            // The network call should have least started by now in the success case
+                            if (watcher.Started())
+                            {
+                                await watcher.Task;
+                            }
+
+                            return;
                         }
 
-                        return;
+                        // InRaid and dealing with bullets
+                        await __instance.AcceptItem(selectedItemContext, dropTarget).AsManaged(); // Will return immediately
+                        if (dropTarget?.Item is Magazine)
+                        {
+                            await (LoadMagazinePatch.CurrentTask ?? Task.CompletedTask);
+                            LoadMagazinePatch.CurrentTask = null;
+                        }
+                        else if (dropTarget?.Item is Weapon weapon)
+                        {
+                            if (weapon.SupportsInternalReload)
+                            {
+                                await (LoadWeaponWithAmmoPatch.CurrentTask ?? Task.CompletedTask);
+                                LoadWeaponWithAmmoPatch.CurrentTask = null;
+                            }
+                            else if (weapon.IsMultiBarrel)
+                            {
+                                await (LoadMultiBarrelWeaponPatch.CurrentTask ?? Task.CompletedTask);
+                                LoadMultiBarrelWeaponPatch.CurrentTask = null;
+                            }
+                        }
                     }
-
-                    // InRaid and dealing with bullets
-                    await __instance.AcceptItem(selectedItemContext, dropTarget); // Will return immediately
-                    if (dropTarget?.Item is Magazine)
+                    finally
                     {
-                        await (LoadMagazinePatch.CurrentTask ?? Task.CompletedTask);
-                        LoadMagazinePatch.CurrentTask = null;
-                    }
-                    else if (dropTarget?.Item is Weapon weapon)
-                    {
-                        if (weapon.SupportsInternalReload)
-                        {
-                            await (LoadWeaponWithAmmoPatch.CurrentTask ?? Task.CompletedTask);
-                            LoadWeaponWithAmmoPatch.CurrentTask = null;
-                        }
-                        else if (weapon.IsMultiBarrel)
-                        {
-                            await (LoadMultiBarrelWeaponPatch.CurrentTask ?? Task.CompletedTask);
-                            LoadMultiBarrelWeaponPatch.CurrentTask = null;
-                        }
+                        syntheticDropTarget?.Dispose();
                     }
                 });
 
             __result = task.ToIl2Cpp();
-            _ = task.ContinueWith(_ =>
+            _ = task.ContinueWith(t =>
             {
+                if (t.IsFaulted && t.Exception != null)
+                {
+                    Plugin.Instance.Logger.LogError($"MultiSelect GridViewAcceptItem failed: {t.Exception}");
+                }
+
                 InPatch = false;
                 FindOrigin = null;
                 FindVerticalFirst = false;
@@ -1204,9 +1239,10 @@ public static class MultiSelectPatches
             var slotView = __instance;
             var slotViewName = __instance.transform.name;
             var parentTransform = __instance.transform.parent;
+            var itemsToMove = MultiSelect.SortedItemContexts().ToList();
             var serializer = MultiSelect.CreateTaskSerializer(__instance is ModSlotView ? parentTransform.gameObject : __instance.gameObject);
             var task = serializer.Initialize(
-                MultiSelect.SortedItemContexts(),
+                itemsToMove,
                 async selectedItemContext =>
                 {
                     // There is a case with SlotViews where the slot view is recreated after each item, so I need to check and refind the instance)
@@ -1233,7 +1269,7 @@ public static class MultiSelectPatches
                     if (!Plugin.InRaid() || selectedItemContext.Item is not Ammo)
                     {
                         using var watcher = NetworkTransactionWatcher.WatchNext();
-                        await slotView.AcceptItem(selectedItemContext, targetItemContext);
+                        await slotView.AcceptItem(selectedItemContext, targetItemContext).AsManaged();
 
                         // I have no way of knowing that AcceptItem succeeded -it doesn't wait
                         // To allow partial success, there will be failures
@@ -1247,7 +1283,7 @@ public static class MultiSelectPatches
                     }
 
                     // InRaid and dealing with bullets
-                    await slotView.AcceptItem(selectedItemContext, targetItemContext); // Will return immediately
+                    await slotView.AcceptItem(selectedItemContext, targetItemContext).AsManaged(); // Will return immediately
                     if (targetItemContext?.Item is Magazine)
                     {
                         await (LoadMagazinePatch.CurrentTask ?? Task.CompletedTask);
@@ -1269,7 +1305,15 @@ public static class MultiSelectPatches
                 });
 
             __result = task.ToIl2Cpp();
-            _ = task.ContinueWith(_ => { InPatch = false; });
+            _ = task.ContinueWith(t =>
+            {
+                if (t.IsFaulted && t.Exception != null)
+                {
+                    Plugin.Instance.Logger.LogError($"MultiSelect SlotViewAcceptItem failed: {t.Exception}");
+                }
+
+                InPatch = false;
+            });
 
             return false;
         }
@@ -1800,7 +1844,10 @@ public static class MultiSelectPatches
     {
         foreach (Image preview in Previews)
         {
-            UnityEngine.Object.Destroy(preview.gameObject);
+            if (preview != null && preview.gameObject != null)
+            {
+                UnityEngine.Object.Destroy(preview.gameObject);
+            }
         }
 
         Previews.Clear();
@@ -1809,16 +1856,22 @@ public static class MultiSelectPatches
     private static GridItemAddress GetTargetGridAddress(
         DragItemContext itemContext, DragItemContext selectedItemContext, GridItemAddress hoveredGridAddress)
     {
+        return GetTargetGridAddress(itemContext.Item, itemContext.ItemAddress as GridItemAddress, selectedItemContext, hoveredGridAddress);
+    }
+
+    private static GridItemAddress GetTargetGridAddress(
+        Item draggedItem, GridItemAddress itemGridAddress, DragItemContext selectedItemContext, GridItemAddress hoveredGridAddress)
+    {
         if (Settings.MultiSelectStrat.Value == MultiSelectStrategy.FirstOpenSpace)
         {
             return null;
         }
 
         if (Settings.MultiSelectStrat.Value == MultiSelectStrategy.OriginalSpacing &&
-            itemContext.Item != selectedItemContext.Item &&
-            itemContext.ItemAddress is GridItemAddress itemGridAddress &&
+            draggedItem != selectedItemContext.Item &&
+            itemGridAddress?.Container?.ParentItem != null &&
             selectedItemContext.ItemAddress is GridItemAddress selectedGridAddress &&
-            itemGridAddress.Container.ParentItem == selectedGridAddress.Container.ParentItem)
+            itemGridAddress.Container.ParentItem == selectedGridAddress.Container?.ParentItem)
         {
             // Shared a parent with the dragged item - try to keep position
             LocationInGrid itemLocation = MultiGrid.GetGridLocation(itemGridAddress);

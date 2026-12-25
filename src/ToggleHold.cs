@@ -18,7 +18,7 @@ public sealed class ToggleHoldIdleState : InputKeyCombination.KeyCombinationStat
     public ToggleHoldIdleState(InputKeyCombination keyCombination) : base(ClassInjector.DerivedConstructorPointer<ToggleHoldIdleState>())
     {
         ClassInjector.DerivedConstructorBody(this);
-        KeyCombination = keyCombination;
+        ClassInjector.InvokeBaseConstructor(this, keyCombination);
     }
 
     public override ECommand GetCommand(float deltaTime)
@@ -46,7 +46,7 @@ public sealed class ToggleHoldClickOrHoldState : InputKeyCombination.KeyCombinat
     public ToggleHoldClickOrHoldState(InputKeyCombination keyCombination) : base(ClassInjector.DerivedConstructorPointer<ToggleHoldClickOrHoldState>())
     {
         ClassInjector.DerivedConstructorBody(this);
-        KeyCombination = keyCombination;
+        ClassInjector.InvokeBaseConstructor(this, keyCombination);
     }
 
     public override void Enter()
@@ -91,7 +91,7 @@ public sealed class ToggleHoldHoldState : InputKeyCombination.KeyCombinationStat
     public ToggleHoldHoldState(InputKeyCombination keyCombination) : base(ClassInjector.DerivedConstructorPointer<ToggleHoldHoldState>())
     {
         ClassInjector.DerivedConstructorBody(this);
-        KeyCombination = keyCombination;
+        ClassInjector.InvokeBaseConstructor(this, keyCombination);
     }
 
     public override ECommand GetCommand(float deltaTime)

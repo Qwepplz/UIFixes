@@ -1,6 +1,8 @@
+using System;
 using System.Reflection;
 using EFT;
 using EFT.InventoryLogic;
+using EFT.UI.Matchmaker;
 using EFT.UI.UI.Matchmaker;
 using HarmonyLib;
 using SPTushonka.Reflection.Patching;
@@ -13,13 +15,41 @@ public class FixPlayerInspectPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod()
     {
-        return AccessTools.Method(typeof(PartyPlayerItem), nameof(PartyPlayerItem._Show_b__13_0));
+        return AccessTools.DeclaredMethod(typeof(PartyPlayerItem), nameof(PartyPlayerItem.Show), [typeof(RaidPlayer)]);
     }
 
-    [PatchPrefix]
-    public static bool Prefix(PartyPlayerItem __instance)
+    [PatchPostfix]
+    public static void Postfix(PartyPlayerItem __instance)
     {
-        var equipment = __instance._raidPlayer?.PlayerVisualRepresentation?.Equipment;
-        return equipment?.CurrentAddress?.GetOwnerOrNull() is not Player.PlayerOwnerInventoryController;
+        var onClick = __instance._eyeButton?._onClick;
+        var original = onClick?._onChangeField;
+        if (original == null)
+        {
+            return;
+        }
+
+        Il2CppSystem.Action guarded = new Action(() =>
+        {
+            var equipment = __instance._raidPlayer?.PlayerVisualRepresentation?.Equipment;
+            if (equipment?.CurrentAddress?.GetOwnerOrNull() is Player.PlayerOwnerInventoryController)
+            {
+                return;
+            }
+
+            original.Invoke();
+        });
+
+        onClick._onChangeField = guarded;
+        __instance.UI.AddDisposable((Il2CppSystem.Action)new Action(() =>
+        {
+            if (onClick._onChangeField?.Pointer == guarded.Pointer)
+            {
+                onClick._onChangeField = null;
+            }
+            else if (onClick._onChangeField != null)
+            {
+                onClick.remove__onChange(guarded);
+            }
+        }));
     }
 }

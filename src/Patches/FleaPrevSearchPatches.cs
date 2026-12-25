@@ -55,6 +55,7 @@ public static class FleaPrevSearchPatches
         private LayoutElement _layoutElement;
 
         private bool _goingBack = false;
+        private Il2CppSystem.Action<RagFair.ESetFilterSource, bool, bool> _onFilterRuleChanged;
 
         public static PreviousFilterButton Instance;
 
@@ -70,6 +71,8 @@ public static class FleaPrevSearchPatches
 
         public void Show(RagfairScreen ragfairScreen, RagFair ragfair)
         {
+            Close();
+
             _ragfair = ragfair;
             _ragfairScreen = ragfairScreen;
 
@@ -87,32 +90,54 @@ public static class FleaPrevSearchPatches
             // Load what they're searching now, which may or may not be the same as the default
             OnFilterRuleChanged();
 
-            ragfair.OnFilterRuleChanged += OnFilterRuleChanged;
+            _onFilterRuleChanged ??= (Il2CppSystem.Action<RagFair.ESetFilterSource, bool, bool>)new Action<RagFair.ESetFilterSource, bool, bool>(OnFilterRuleChanged);
+            ragfair.add_OnFilterRuleChanged(_onFilterRuleChanged);
 
-            if (History.Count < 2)
-            {
-                _button.Interactable = false;
-            }
+            _button.Interactable = History.Count >= 2;
 
             gameObject.SetActive(ragfair.FilterRule.ViewListType == EViewListType.AllOffers);
         }
 
         public void Close()
         {
-            _ragfair.OnFilterRuleChanged -= OnFilterRuleChanged;
+            if (_ragfair != null && _onFilterRuleChanged != null)
+            {
+                _ragfair.remove_OnFilterRuleChanged(_onFilterRuleChanged);
+            }
+
+            DelayedHandbookId = string.Empty;
             _ragfair = null;
             _ragfairScreen = null;
         }
 
+        public void OnDestroy()
+        {
+            Close();
+        }
+
         public void OnOffersLoaded(OfferViewList offerViewList)
         {
+            if (_ragfair == null || _ragfairScreen == null)
+            {
+                return;
+            }
+
             if (!String.IsNullOrEmpty(DelayedHandbookId))
             {
                 // Super important to clear DelayedHandbookId *before* calling HandbookNodeIdChangedHandler, or infinite loops can occur!
                 string newHandbookId = DelayedHandbookId;
                 DelayedHandbookId = string.Empty;
 
-                offerViewList.HandbookNodeIdChangedHandler(newHandbookId, false);
+                _goingBack = true;
+                try
+                {
+                    offerViewList.HandbookNodeIdChangedHandler(newHandbookId, false);
+                }
+                finally
+                {
+                    _goingBack = false;
+                }
+
                 return;
             }
 
@@ -125,11 +150,14 @@ public static class FleaPrevSearchPatches
 
         private void OnClick()
         {
-            History.Pop(); // remove current
-            if (History.Count < 2)
+            if (History.Count < 2 || _ragfair == null || _ragfairScreen == null)
             {
                 _button.Interactable = false;
+                return;
             }
+
+            History.Pop(); // remove current
+            _button.Interactable = History.Count >= 2;
 
             HistoryEntry previousEntry = History.Peek();
 
@@ -137,13 +165,19 @@ public static class FleaPrevSearchPatches
             UpdateColumnHeaders(_ragfairScreen.R().OfferViewList._filtersPanel, previousEntry.FilterRule.SortType, previousEntry.FilterRule.SortDirection);
 
             _goingBack = true;
-            ApplyFullFilter(previousEntry.FilterRule);
-            _goingBack = false;
+            try
+            {
+                ApplyFullFilter(previousEntry.FilterRule);
+            }
+            finally
+            {
+                _goingBack = false;
+            }
         }
 
         private void OnFilterRuleChanged(RagFair.ESetFilterSource source = 0, bool clear = false, bool updateCategories = false)
         {
-            if (_goingBack || !string.IsNullOrEmpty(DelayedHandbookId) || _ragfair.FilterRule.ViewListType != EViewListType.AllOffers)
+            if (_ragfair == null || _ragfairScreen == null || _goingBack || !string.IsNullOrEmpty(DelayedHandbookId) || _ragfair.FilterRule.ViewListType != EViewListType.AllOffers)
             {
                 return;
             }
@@ -241,8 +275,10 @@ public static class FleaPrevSearchPatches
             newRule.SortType = filterRule.SortType;
             newRule.SortDirection = filterRule.SortDirection;
 
-            // Can't set handbookId yet - it limits the result set and that in turn limits what categories even display
-            DelayedHandbookId = filterRule.HandbookId;
+            // Can't set handbookId yet - it limits the result set and that in turn limits what categories even display.
+            // Clear any previous handbookId first so returning to an empty (root) handbookId resets properly.
+            newRule.HandbookId = string.Empty;
+            DelayedHandbookId = filterRule.HandbookId ?? string.Empty;
 
             _ragfair.SetFilterRule(newRule, true, true);
         }
@@ -285,8 +321,39 @@ public static class FleaPrevSearchPatches
                 clone.name = "PreviousFilterButton";
                 clone.transform.SetAsFirstSibling();
 
+                DeactivateClonedChild(__instance._addOfferButton.transform, clone.transform, __instance._playerLevelLabel?.transform);
+                DeactivateClonedChild(__instance._addOfferButton.transform, clone.transform, __instance._offerButtonLockIcon?.transform);
+
                 __state = clone.GetOrAddComponent<PreviousFilterButton>();
             }
+        }
+
+        private static void DeactivateClonedChild(Transform sourceRoot, Transform cloneRoot, Transform sourceChild)
+        {
+            if (sourceChild == null || sourceChild == sourceRoot || !sourceChild.IsChildOf(sourceRoot))
+            {
+                return;
+            }
+
+            var siblingPath = new Stack<int>();
+            for (var current = sourceChild; current != null && current != sourceRoot; current = current.parent)
+            {
+                siblingPath.Push(current.GetSiblingIndex());
+            }
+
+            var target = cloneRoot;
+            while (siblingPath.Count > 0 && target != null)
+            {
+                int index = siblingPath.Pop();
+                if (index < 0 || index >= target.childCount)
+                {
+                    return;
+                }
+
+                target = target.GetChild(index);
+            }
+
+            target?.gameObject.SetActive(false);
         }
 
         [PatchPostfix]
@@ -329,6 +396,11 @@ public static class FleaPrevSearchPatches
         [PatchPostfix]
         public static void Postfix(EViewListType type)
         {
+            if (type != EViewListType.AllOffers)
+            {
+                DelayedHandbookId = string.Empty;
+            }
+
             if (PreviousFilterButton.Instance != null)
             {
                 PreviousFilterButton.Instance.gameObject.SetActive(type == EViewListType.AllOffers);
@@ -361,7 +433,7 @@ public static class FleaPrevSearchPatches
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(OfferViewList), nameof(OfferViewList.GetOffers), [typeof(bool), typeof(Action)]);
+            return AccessTools.Method(typeof(OfferViewList), nameof(OfferViewList.GetOffers), [typeof(bool), typeof(Il2CppSystem.Action)]);
         }
 
         [PatchPostfix]
@@ -393,7 +465,7 @@ public static class FleaPrevSearchPatches
             // one.Page == two.Page &&
             // one.SortType == two.SortType &&
             // one.SortDirection == two.SortDirection &&
-            // one.HandbookId == two.HandbookId &&
+            SameId(one.HandbookId, two.HandbookId) &&
             one.CurrencyType == two.CurrencyType &&
             one.PriceFrom == two.PriceFrom &&
             one.PriceTo == two.PriceTo &&
@@ -405,8 +477,11 @@ public static class FleaPrevSearchPatches
             one.RemoveBartering == two.RemoveBartering &&
             one.OfferOwnerType == two.OfferOwnerType &&
             one.OnlyFunctional == two.OnlyFunctional &&
-            one.FilterSearchId == two.FilterSearchId &&
-            one.LinkedSearchId == two.LinkedSearchId &&
-            one.NeededSearchId == two.NeededSearchId;
+            SameId(one.FilterSearchId, two.FilterSearchId) &&
+            SameId(one.LinkedSearchId, two.LinkedSearchId) &&
+            SameId(one.NeededSearchId, two.NeededSearchId);
     }
+
+    private static bool SameId(string a, string b) =>
+        string.Equals(a ?? string.Empty, b ?? string.Empty, StringComparison.Ordinal);
 }
