@@ -61,8 +61,17 @@ internal sealed class GridDrop
         }
     }
 
+    private enum DragPhase
+    {
+        Hover,
+        Release,
+        GridRelease
+    }
+
     private readonly List<NativeCall> nativeCalls = [];
     private nint dragContext;
+    private DragPhase phase;
+    private (nint View, GridCell Hover, GridMove[] Moves)? preview;
 
     internal bool RollbackFailed { get; private set; }
     internal GridSearch? Search { get; private set; }
@@ -77,6 +86,8 @@ internal sealed class GridDrop
         }
 
         dragContext = context;
+        phase = DragPhase.Hover;
+        preview = null;
         RollbackFailed = false;
         return true;
     }
@@ -89,8 +100,81 @@ internal sealed class GridDrop
         }
 
         dragContext = 0;
+        phase = DragPhase.Hover;
+        preview = null;
         RollbackFailed = false;
         return true;
+    }
+
+    internal void RememberPreview(nint context, nint view, GridCell hover, GridMove[] moves)
+    {
+        if (context != 0 && context == dragContext && phase == DragPhase.Hover && !RollbackFailed && moves.Length > 0)
+        {
+            preview = (view, hover, moves);
+        }
+    }
+
+    internal bool LeaveGrid(nint view)
+    {
+        if (phase == DragPhase.Hover && preview is { } shown)
+        {
+            if (shown.View != view)
+            {
+                return false;
+            }
+
+            preview = null;
+        }
+
+        return true;
+    }
+
+    internal void ClearPreview(nint context)
+    {
+        if (context == dragContext && phase == DragPhase.Hover)
+        {
+            preview = null;
+        }
+    }
+
+    internal void BeginRelease(nint context)
+    {
+        if (context != 0 && context == dragContext && phase == DragPhase.Hover)
+        {
+            phase = preview.HasValue ? DragPhase.GridRelease : DragPhase.Release;
+        }
+    }
+
+    internal bool IsReleasing(nint context) => context == dragContext && phase != DragPhase.Hover;
+
+    internal bool IsReleasingGrid(nint context) => context == dragContext && phase == DragPhase.GridRelease;
+
+    internal static bool IsInventoryGrid(bool inventoryScreen, nint controller, nint inventoryController) =>
+        inventoryScreen && controller != 0 && controller == inventoryController;
+
+    internal static bool IsSourceSearched(bool? contextSearched, bool? knownAtOrigin) =>
+        contextSearched.HasValue && (knownAtOrigin ?? contextSearched.Value);
+
+    internal GridMove[]? MatchPreview(nint context, nint view, GridCell hover, GridMove[]? moves, bool consume)
+    {
+        if (!IsReleasing(context) || preview is not { } shown)
+        {
+            return null;
+        }
+
+        if (RollbackFailed || view != shown.View || hover != shown.Hover || moves == null ||
+            !shown.Moves.SequenceEqual(moves))
+        {
+            preview = null;
+            return null;
+        }
+
+        if (consume)
+        {
+            preview = null;
+        }
+
+        return shown.Moves;
     }
 
     internal DropRoute Route(nint view, nint context, bool active, object? owner, bool validating = false, string? childItemId = null)

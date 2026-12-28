@@ -8,6 +8,155 @@ public class GridDropTests
     private static readonly GridMove C = new("C", new("rig", "p1", 2, 0, false), new("bag", "g2", 0, 0, false));
 
     [TestMethod]
+    public void ReleaseKeepsVisibleMovesAndConsumesOnce()
+    {
+        Assert.IsTrue(drop.BeginDrag(true, 10));
+        GridMove[] shown = [A, B, C];
+        drop.RememberPreview(10, 20, A.To, shown);
+        Assert.IsFalse(drop.IsReleasing(10));
+        drop.BeginRelease(10);
+        Assert.IsTrue(drop.IsReleasing(10));
+        Assert.IsTrue(drop.LeaveGrid(20));
+        drop.ClearPreview(10);
+        drop.RememberPreview(10, 20, A.To, [A, C, B]);
+
+        CollectionAssert.AreEqual(shown, drop.MatchPreview(10, 20, A.To, [A, B, C], consume: false));
+        CollectionAssert.AreEqual(shown, drop.MatchPreview(10, 20, A.To, [A, B, C], consume: true));
+        Assert.IsTrue(drop.IsReleasingGrid(10));
+        Assert.IsNull(drop.MatchPreview(10, 20, A.To, shown, consume: true));
+    }
+
+    [TestMethod]
+    public void LatestHoverWins()
+    {
+        drop.BeginDrag(true, 10);
+        drop.RememberPreview(10, 21, A.To, [A, B]);
+        drop.RememberPreview(10, 20, A.To, [A, C]);
+        Assert.IsFalse(drop.LeaveGrid(21));
+        drop.ClearPreview(11);
+        drop.BeginRelease(10);
+
+        CollectionAssert.AreEqual(new[] { A, C }, drop.MatchPreview(10, 20, A.To, [A, C], consume: true));
+    }
+
+    [TestMethod]
+    public void RejectsChangedPreview()
+    {
+        VerifyRejected(11, 20, A.To, [A, B, C]);
+        VerifyRejected(10, 21, A.To, [A, B, C]);
+        VerifyRejected(10, 20, B.To, [A, B, C]);
+        VerifyRejected(10, 20, A.To, [A, B]);
+        VerifyRejected(10, 20, A.To, [A, C, B]);
+        VerifyRejected(10, 20, A.To, [A, B with { ItemId = "D" }, C]);
+        VerifyRejected(10, 20, A.To, [A, B with { From = C.From }, C]);
+        VerifyRejected(10, 20, A.To, [A, B with { To = B.To with { ParentId = "bag2" } }, C]);
+        VerifyRejected(10, 20, A.To, [A, B with { To = B.To with { GridId = "g2" } }, C]);
+        VerifyRejected(10, 20, A.To, [A, B with { To = B.To with { X = B.To.X + 1 } }, C]);
+        VerifyRejected(10, 20, A.To, [A, B with { To = B.To with { Vertical = false } }, C]);
+        VerifyRejected(10, 20, A.To, null);
+        VerifyRejected(10, 20, A.To, []);
+
+        void VerifyRejected(nint context, nint view, GridCell hover, GridMove[]? moves)
+        {
+            Assert.IsTrue(drop.BeginDrag(true, 10));
+            drop.RememberPreview(10, 20, A.To, [A, B, C]);
+            drop.BeginRelease(10);
+            Assert.IsNull(drop.MatchPreview(context, view, hover, moves, consume: false));
+            if (context != 10)
+            {
+                Assert.IsNotNull(drop.MatchPreview(10, 20, A.To, [A, B, C], consume: false));
+            }
+            Assert.IsTrue(drop.EndDrag(true, 10));
+        }
+    }
+
+    [TestMethod]
+    public void InvalidHoverCannotBeReused()
+    {
+        VerifyInvalidation(() => Assert.IsTrue(drop.LeaveGrid(20)));
+        VerifyInvalidation(() => drop.ClearPreview(10));
+        VerifyInvalidation(() => drop.EndDrag(true, 10));
+
+        drop.BeginDrag(true, 10);
+        drop.RememberPreview(10, 20, A.To, [A, B]);
+        drop.ClearPreview(10);
+        drop.RememberPreview(10, 20, A.To, [A, C]);
+        drop.BeginRelease(10);
+        Assert.IsNotNull(drop.MatchPreview(10, 20, A.To, [A, C], consume: true));
+
+        void VerifyInvalidation(Action invalidate)
+        {
+            Assert.IsTrue(drop.BeginDrag(true, 10));
+            drop.RememberPreview(10, 20, A.To, [A, B]);
+            invalidate();
+            drop.BeginRelease(10);
+            Assert.IsNull(drop.MatchPreview(10, 20, A.To, [A, B], consume: true));
+            drop.EndDrag(true, 10);
+        }
+    }
+
+    [TestMethod]
+    public void ReleaseIsIsolatedByDrag()
+    {
+        drop.BeginDrag(true, 10);
+        drop.RememberPreview(10, 20, A.To, [A, B]);
+        drop.BeginRelease(11);
+        Assert.IsFalse(drop.IsReleasing(10));
+
+        drop.BeginDrag(true, 11);
+        drop.RememberPreview(11, 20, A.To, [A, C]);
+        Assert.IsFalse(drop.EndDrag(true, 10));
+        drop.BeginRelease(11);
+        Assert.IsNotNull(drop.MatchPreview(11, 20, A.To, [A, C], consume: true));
+    }
+
+    [TestMethod]
+    public void RestrictsInventoryGridToLocalController()
+    {
+        Assert.IsTrue(GridDrop.IsInventoryGrid(true, 10, 10));
+        Assert.IsFalse(GridDrop.IsInventoryGrid(false, 10, 10));
+        Assert.IsFalse(GridDrop.IsInventoryGrid(true, 10, 11));
+        Assert.IsFalse(GridDrop.IsInventoryGrid(true, 0, 0));
+    }
+
+    [TestMethod]
+    public void UsesKnownItemStateForRecreatedSource()
+    {
+        Assert.IsTrue(GridDrop.IsSourceSearched(contextSearched: false, knownAtOrigin: true));
+        Assert.IsFalse(GridDrop.IsSourceSearched(contextSearched: true, knownAtOrigin: false));
+    }
+
+    [TestMethod]
+    public void KeepsOriginalSearchStateWithoutRecreatingSource()
+    {
+        Assert.IsTrue(GridDrop.IsSourceSearched(contextSearched: true, knownAtOrigin: null));
+        Assert.IsFalse(GridDrop.IsSourceSearched(contextSearched: false, knownAtOrigin: null));
+    }
+
+    [TestMethod]
+    public void MissingSourceCannotAuthorizeMove()
+    {
+        Assert.IsFalse(GridDrop.IsSourceSearched(contextSearched: null, knownAtOrigin: null));
+        Assert.IsFalse(GridDrop.IsSourceSearched(contextSearched: null, knownAtOrigin: true));
+    }
+
+    [TestMethod]
+    public void ChangedDestinationCannotFallBackOnRelease()
+    {
+        drop.BeginDrag(true, 10);
+        drop.RememberPreview(10, 20, A.To, [A, B, C]);
+        Assert.IsFalse(drop.IsReleasingGrid(10));
+        drop.BeginRelease(10);
+        Assert.IsFalse(drop.IsReleasingGrid(11));
+        var moved = B with { To = B.To with { X = 0, Y = 6 } };
+        Assert.IsNull(drop.MatchPreview(10, 20, A.To, [A, moved, C], consume: false));
+        Assert.IsTrue(drop.IsReleasingGrid(10));
+        Assert.IsNull(drop.MatchPreview(10, 20, A.To, [A, B, C], consume: true));
+        Assert.IsTrue(drop.EndDrag(true, 10));
+        Assert.IsFalse(drop.IsReleasingGrid(10));
+    }
+
+    [TestMethod]
     public void FreezesSelectionBeforeFirstTrial()
     {
         var source = new List<GridMove> { A, B, C };
