@@ -7,8 +7,10 @@ using EFT.UI.Insurance;
 using EFT.UI.Ragfair;
 using HarmonyLib;
 using SPTushonka.Reflection.Patching;
+using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace UIFixes;
@@ -30,10 +32,45 @@ public static class ConfirmDialogKeysPatches
         new ClickOutErrorScreenPatch().Enable();
     }
 
-    private static bool ConfirmPressed()
+    private static bool ConfirmPressed(DialogWindow<DialogWindowContext> window = null)
     {
-        return !Plugin.TextboxActive() &&
-            (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKeyDown(KeyCode.Space));
+        if (!Input.GetKeyDown(KeyCode.Return) && !Input.GetKeyDown(KeyCode.KeypadEnter) && !Input.GetKeyDown(KeyCode.Space))
+        {
+            return false;
+        }
+
+        bool textboxActive = Plugin.TextboxActive();
+        var moneyWindow = window?.TryCast<HandoverRagfairMoneyWindow>();
+        TMP_InputField quantityField;
+        bool processing;
+        if (moneyWindow != null)
+        {
+            quantityField = moneyWindow._inputField;
+            processing = moneyWindow._purchaseProcessing;
+        }
+        else
+        {
+            var exchangeWindow = window?.TryCast<HandoverExchangeableItemsWindow>();
+            if (exchangeWindow == null || exchangeWindow._windowType != EExchangeableWindowType.Ragfair)
+            {
+                return !textboxActive;
+            }
+
+            quantityField = exchangeWindow._inputField;
+            processing = exchangeWindow._purchaseProcessing;
+        }
+
+        var eventSystem = EventSystem.current;
+        var selectedObject = textboxActive && eventSystem != null ? eventSystem.currentSelectedGameObject : null;
+        bool ownQuantitySelected = selectedObject != null && quantityField != null &&
+            quantityField.isActiveAndEnabled && quantityField.IsInteractable() && selectedObject == quantityField.gameObject;
+
+        return CanConfirmPurchase(textboxActive, ownQuantitySelected, processing, Settings.PurchaseAllKeybind.Value.IsDown());
+    }
+
+    internal static bool CanConfirmPurchase(bool textboxActive, bool ownQuantitySelected, bool processing, bool allPressed)
+    {
+        return !processing && !allPressed && (!textboxActive || ownQuantitySelected);
     }
 
     private static MethodInfo Target<T>(string name, Type resultType, params Type[] parameterTypes)
@@ -49,7 +86,7 @@ public static class ConfirmDialogKeysPatches
 
     private static void TryConfirm(DialogWindow<DialogWindowContext> window)
     {
-        if (!window.isActiveAndEnabled || !window._availableToAccept || !ConfirmPressed() ||
+        if (!window.isActiveAndEnabled || !window._availableToAccept || !ConfirmPressed(window) ||
             window.TryCast<StashSearchWindow>() != null)
         {
             return;

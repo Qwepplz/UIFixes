@@ -2,8 +2,6 @@ using System;
 using System.Linq;
 using System.Reflection;
 using Comfort.Common;
-using Diz.LanguageExtensions;
-using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
 using EFT.UI.WeaponModding;
@@ -32,8 +30,6 @@ public static class DropdownPatches
         new EmptySlotClickPatch().Enable();
 
         new BackgroundClickClosePatch().Enable();
-
-        new FixBlockedItemSwapPatch().Enable();
     }
 
     public class ModdingScreenListenOpenPatch : ModulePatch
@@ -201,57 +197,6 @@ public static class DropdownPatches
                     parentView.DropDownButtonClickHandler();
                 }
             });
-        }
-    }
-
-    // BSG forgets to rollback the removeOperation below if the addOperation fails. Reimplement method to fix.
-    public class FixBlockedItemSwapPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.DeclaredMethod(typeof(EditBuildManipulation), nameof(EditBuildManipulation.Select));
-        }
-
-        [PatchPrefix]
-        public static bool Prefix(EditBuildManipulation __instance, Item item, Slot slot, bool simulate, ref Error error, ref bool __result)
-        {
-            if (item?.TemplateId == slot.ContainedItem?.TemplateId)
-            {
-                error = null;
-                __result = true;
-                return false;
-            }
-
-            OperationResult removeOperation = default;
-            if (slot.ContainedItem != null)
-            {
-                removeOperation = ItemManipulator.Remove(slot.ContainedItem, __instance.InventoryController, item == null && simulate);
-                error = removeOperation.Error;
-                __result = removeOperation.Succeeded;
-                if (removeOperation.Failed)
-                {
-                    return false;
-                }
-            }
-
-            OperationResult<AddResult> addOperation = default;
-            if (item != null)
-            {
-                addOperation = ItemManipulator.Add(
-                    item.CloneItem(__instance.InventoryController),
-                    slot.CreateItemAddress(),
-                    __instance.InventoryController,
-                    simulate);
-                error = addOperation.Error;
-                __result = addOperation.Succeeded;
-            }
-
-            if (simulate || addOperation.Failed)
-            {
-                removeOperation.Value?.RollBack();
-            }
-
-            return false;
         }
     }
 
