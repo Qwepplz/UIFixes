@@ -225,7 +225,12 @@ public static class TraderAvatarPatches
 
             if (template is MoneyTemplate)
             {
-                var sums = InventoryExtension.GetMoneySums(inventory.Stash.Grid.ContainedItems.Keys);
+                if (inventory.Stash == null)
+                {
+                    return false;
+                }
+
+                var sums = InventoryExtension.GetMoneySums(inventory.Stash.GetAllItems());
                 ECurrencyType currencyTypeById = CurrencyUtil.GetCurrencyTypeById(conditionHandoverItem.target[0]);
                 return sums[currencyTypeById] > 0;
             }

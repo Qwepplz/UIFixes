@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using EFT.InventoryLogic;
@@ -6,15 +7,17 @@ using EFT.UI;
 using HarmonyLib;
 using SPTushonka.Reflection.Patching;
 using TMPro;
-using UnityEngine;
 
 namespace UIFixes;
 
 public static partial class InspectWindowStatsPatches
 {
+    private const float ExactDeltaTolerance = 0.501f;
+    private const float ZeroThreshold = 0.005f;
+
     public static string RemoveTrailingZeros(string input)
     {
-        return Regex.Replace(input, @"(?<integer>\d)((?<significantDecimals>\.[0-9]*[1-9])0*\b)?(\.0+\b)?", "${integer}${significantDecimals}");
+        return Regex.Replace(input, @"(\d)(?:((?:\.|,(?!\d{3}\b))\d*[1-9])0+|\.0+|,0{1,2})\b", "$1$2");
     }
 
     internal static void EnableFormatting()
@@ -33,7 +36,10 @@ public static partial class InspectWindowStatsPatches
         {
             try
             {
-                FormatText(__instance, __instance.ValueText);
+                if (__instance.TryCast<CharacteristicPanel>() == null)
+                {
+                    FormatText(__instance, __instance.ValueText);
+                }
             }
             catch (Exception exception)
             {
@@ -63,142 +69,148 @@ public static partial class InspectWindowStatsPatches
 
     private static void FormatText(CompactCharacteristicPanel panel, TextMeshProUGUI textMesh, bool fullBar = false)
     {
-        // Comparisons are shown as <value>(<changed>)
-        // <value> is from each attribute type's StringValue() function, so is formatted *mostly* ok
-        // <changed> is just naively formatted with ToString("F2"), so I have to figure out what it is and fix that
-        // This method is a gnarly pile of regex and replacements, blame BSG
-        if (!Settings.StyleItemPanel.Value)
+        if (!Settings.StyleItemPanel.Value || textMesh == null || !panel.Examined)
         {
             return;
         }
 
-        // These come from CompactCharacteristicPanel._increasingColor and _decreasingColor, which are hardcoded. Hardcoding here too because 
-        // CharacteristicPanel doesn't define and you get clear
-        const string increasingColorHex = "#5EC1FF";
-        const string decreasingColorHex = "#C40000";
-
-        string text = textMesh.text;
-        ItemAttribute attribute = panel.ItemAttribute;
+        var attribute = panel.ItemAttribute;
         if (attribute?.Id == null)
         {
             return;
         }
 
         attribute.Id.TryUnbox(out EItemAttributeId attributeId);
+        var compare = panel.CompareItemAttribute;
+        bool comparing = compare != null && compare.Pointer != attribute.Pointer;
+        if (comparing && attributeId == EItemAttributeId.CenterOfImpact)
+        {
+            string moa = FormatCenterOfImpact(attribute.StringValue?.Invoke(), compare.StringValue?.Invoke(), attribute.LessIsGood);
+            if (moa != null)
+            {
+                textMesh.text = moa;
+                return;
+            }
+        }
+
         bool percentAlreadyScaled = attributeId is EItemAttributeId.ChangeMovementSpeed
             or EItemAttributeId.ChangeTurningSpeed or EItemAttributeId.Ergonomics;
-        var compareAttribute = panel.CompareItemAttribute;
-        float? exactDelta = fullBar && attribute.Base != null && compareAttribute?.Base != null
-            ? compareAttribute.Base.Invoke() - attribute.Base.Invoke()
-            : null;
-
-        // Holy shit did they mess up MOA. Half of the calculation is done in the StringValue() method, so calculating delta from Base() loses all that
-        // Plus, they round the difference to the nearest integer (!?)
-        // Completely redo it
-        if (attributeId == EItemAttributeId.CenterOfImpact)
-        {
-            if (compareAttribute != null)
-            {
-                string currentStringValue = attribute.StringValue.Invoke();
-                var moaMatch = Regex.Match(currentStringValue, @"^(\S+)");
-                if (float.TryParse(moaMatch.Groups[1].Value, out float moa))
-                {
-                    string compareStringValue = compareAttribute.StringValue.Invoke();
-                    moaMatch = Regex.Match(compareStringValue, @"^(\S+)");
-                    if (float.TryParse(moaMatch.Groups[1].Value, out float compareMoa))
-                    {
-                        float delta = compareMoa - moa;
-                        string final = currentStringValue;
-                        if (Math.Abs(delta) > 0)
-                        {
-                            string sign = delta > 0 ? "+" : "";
-                            string color = (attribute.LessIsGood && delta < 0) || (!attribute.LessIsGood && delta > 0) ? increasingColorHex : decreasingColorHex;
-                            final += " <color=" + color + ">(" + sign + delta.ToString("0.0#") + ")</color>";
-                        }
-
-                        textMesh.text = final;
-                        return;
-                    }
-                }
-            }
-        }
-
-        // Some percents are formatted with ToString("P1"), which puts a space before the %. These are percents from 0-1, so the <changed> value need to be converted
-        var match = Regex.Match(text, @" %\(([+-].*)\)");
-        if (match.Success)
-        {
-            // If this fails to parse, I don't know what it is, leave it be
-            if (float.TryParse(match.Groups[1].Value, out float value))
-            {
-                value = exactDelta ?? value;
-                string sign = value > 0 ? "+" : "";
-                string color = (attribute.LessIsGood && value < 0) || (!attribute.LessIsGood && value > 0) ? increasingColorHex : decreasingColorHex;
-
-                // Except some that have a space weren't actually formatted with P1 and are 0-100 with a manually added " %"
-                text = percentAlreadyScaled
-                    ? Regex.Replace(text, @"%\([+-].*\)", "%<color=" + color + ">(" + sign + value + "%)</color>")
-                    : Regex.Replace(text, @"%\([+-].*\)", "%<color=" + color + ">(" + sign + value.ToString("P1") + ")</color>");
-            }
-        }
-        else
-        {
-            // Others are rendered as num + "%", so there's no space before the %. These are percents but are from 0-100, not 0-1.
-            match = Regex.Match(text, @"(\S)%\(([+-].*)\)");
-            if (match.Success)
-            {
-                // If this fails to parse, I don't know what it is, leave it be
-                if (float.TryParse(match.Groups[2].Value, out float value))
-                {
-                    value = exactDelta ?? value;
-                    string sign = value > 0 ? "+" : "";
-                    string color = (attribute.LessIsGood && value < 0) || (!attribute.LessIsGood && value > 0) ? increasingColorHex : decreasingColorHex;
-                    text = Regex.Replace(text, @"(\S)%\(([+-].*)\)", match.Groups[1].Value + "%<color=" + color + ">(" + sign + value + "%)</color>");
-                }
-            }
-            else
-            {
-                // Finally the ones that aren't percents
-                match = Regex.Match(text, @"\(([+-].*)\)");
-                if (match.Success)
-                {
-                    // If this fails to parse, I don't know what it is, leave it be
-                    if (float.TryParse(match.Groups[1].Value, out float value))
-                    {
-                        value = exactDelta ?? value;
-                        string sign = value > 0 ? "+" : "";
-                        string color = (attribute.LessIsGood && value < 0) || (!attribute.LessIsGood && value > 0) ? increasingColorHex : decreasingColorHex;
-                        if (fullBar && Math.Abs(value) >= 1)
-                        {
-                            value = Mathf.RoundToInt(value);
-                        }
-                        text = Regex.Replace(text, @"\(([+-].*)\)", "<color=" + color + ">(" + sign + value.ToString("0.0#") + ")</color>");
-                    }
-                }
-                else if (exactDelta is float delta && Math.Abs(delta) >= 0.005f)
-                {
-                    string sign = delta > 0 ? "+" : "";
-                    string color = attribute.LessIsGood == (delta < 0) ? increasingColorHex : decreasingColorHex;
-                    bool isPercent = text.EndsWith("%", StringComparison.Ordinal);
-                    bool percentUsesFraction = isPercent && text.EndsWith(" %", StringComparison.Ordinal) && !percentAlreadyScaled;
-                    if (!isPercent && Math.Abs(delta) >= 1)
-                    {
-                        delta = Mathf.RoundToInt(delta);
-                    }
-
-                    var difference = percentUsesFraction ? delta.ToString("P1") : delta.ToString("0.0#") + (isPercent ? "%" : "");
-                    text += "<color=" + color + ">(" + sign + difference + ")</color>";
-                }
-            }
-        }
-
-        // Remove trailing 0s
-        text = RemoveTrailingZeros(text);
-
-        // Fix spacing
-        text = text.Replace(" %", "%");
-        text = text.Replace("(", " (");
-
-        textMesh.text = text;
+        float? exactDelta = fullBar && comparing ? EffectiveValue(compare) - EffectiveValue(attribute) : null;
+        textMesh.text = FormatValueText(textMesh.text, percentAlreadyScaled, attribute.LessIsGood, fullBar, exactDelta);
     }
 
+    private static float? EffectiveValue(ItemAttribute attribute)
+    {
+        if (attribute.Base == null)
+        {
+            return null;
+        }
+
+        var ranged = attribute.TryCast<RangedItemAttribute>();
+        return CalculateEffectiveValue(attribute.Base.Invoke(), ranged?.Delta?.Invoke() ?? 0f);
+    }
+
+    internal static float? CalculateEffectiveValue(float baseValue, float deltaMultiplier)
+    {
+        float value = baseValue + baseValue * deltaMultiplier;
+        return float.IsFinite(value) ? value : null;
+    }
+
+    private static bool TryReadNumber(string token, out float value)
+    {
+        return float.TryParse(token.Replace(',', '.'), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+            CultureInfo.InvariantCulture, out value) && float.IsFinite(value);
+    }
+
+    private static string SignedNumber(float value, string format, string source)
+    {
+        string number = value.ToString(format, CultureInfo.InvariantCulture);
+        return Regex.IsMatch(source, @"\d,\d") ? number.Replace('.', ',') : number;
+    }
+
+    private static string DeltaColor(float delta, bool lessIsGood) =>
+        lessIsGood == (delta < 0) ? "#5EC1FF" : "#C40000";
+
+    internal static string FormatCenterOfImpact(string current, string comparison, bool lessIsGood)
+    {
+        if (string.IsNullOrEmpty(current) || string.IsNullOrEmpty(comparison) ||
+            !TryReadNumber(Regex.Match(current, @"^\S+").Value, out float moa) ||
+            !TryReadNumber(Regex.Match(comparison, @"^\S+").Value, out float other))
+        {
+            return null;
+        }
+
+        float delta = other - moa;
+        if (Math.Abs(delta) < ZeroThreshold)
+        {
+            return current;
+        }
+
+        string difference = SignedNumber(delta, "+0.0#;-0.0#", current);
+        return $"{current} <color={DeltaColor(delta, lessIsGood)}>({difference})</color>";
+    }
+
+    internal static string FormatValueText(string text, bool percentAlreadyScaled, bool lessIsGood, bool fullBar, float? exactDelta)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        var match = fullBar
+            ? Regex.Match(text, @"(?:\((?<part>[+-]\d+(?:[.,]\d+)?|0)\))+$")
+            : Regex.Match(text, @"\((?<part>[+-]\d+(?:[.,]\d+)?)\)");
+        float delta = 0f;
+        if (match.Success)
+        {
+            if (match.Value == "(0)" && !exactDelta.HasValue)
+            {
+                return RemoveTrailingZeros(text);
+            }
+
+            foreach (Capture part in match.Groups["part"].Captures)
+            {
+                if (!TryReadNumber(part.Value, out float value))
+                {
+                    return text;
+                }
+                delta += value;
+            }
+        }
+
+        if (fullBar && exactDelta is float exact && Math.Abs(exact - delta) <= ExactDeltaTolerance)
+        {
+            delta = exact;
+        }
+
+        string prefix = match.Success ? text[..match.Index].TrimEnd() : text;
+        string suffix = match.Success ? text[(match.Index + match.Length)..] : string.Empty;
+        bool percent = prefix.EndsWith('%');
+        bool fraction = percent && !percentAlreadyScaled && prefix.Length > 1 && char.IsWhiteSpace(prefix[^2]);
+        if (percent)
+        {
+            prefix = prefix[..^1].TrimEnd() + "%";
+        }
+
+        prefix = RemoveTrailingZeros(prefix);
+        if (Math.Abs(delta) < (fraction ? 0.0005f : ZeroThreshold))
+        {
+            return prefix + suffix;
+        }
+
+        if (fullBar && !percent && Math.Abs(delta) >= 1f)
+        {
+            delta = MathF.Round(delta);
+        }
+
+        string difference = fraction
+            ? SignedNumber(delta * 100f, "+0.#;-0.#", text)
+            : SignedNumber(delta, "+0.##;-0.##", text);
+        if (percent)
+        {
+            difference += "%";
+        }
+
+        return $"{prefix}<color={DeltaColor(delta, lessIsGood)}> ({difference})</color>{suffix}";
+    }
 }

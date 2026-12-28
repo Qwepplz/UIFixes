@@ -8,6 +8,7 @@ using EFT.Communications;
 using EFT.InventoryLogic;
 using EFT.Repairing;
 using EFT.UI;
+using SPTushonka.Reflection.Il2Cpp;
 
 namespace UIFixes;
 
@@ -24,7 +25,7 @@ public sealed class RepairInteractions
 
     public RepairInteractions(IEnumerable<Item> items, ItemUiContext uiContext, int playerRubles)
     {
-        Menu = new(uiContext);
+        Menu = DynamicContextInteractions.Create(uiContext);
         _repairController = uiContext.Session.RepairController;
 
         // Add empty action because otherwise it's null and it pukes on successful repair
@@ -141,7 +142,7 @@ public sealed class RepairInteractions
             }
 
             repairStrategy.CurrentRepairer = repairer;
-            IResult result = await repairStrategy.RepairItem(repairStrategy.HowMuchRepairScoresCanAccept(), null);
+            IResult result = await repairStrategy.RepairItem(repairStrategy.HowMuchRepairScoresCanAccept(), null).AsManaged();
             if (result.Succeed)
             {
                 anySuccess = true;

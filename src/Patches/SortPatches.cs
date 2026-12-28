@@ -50,7 +50,7 @@ public static class SortPatches
                 var sortOperation = ItemManipulator.Sort(compoundItem, inventoryController, false);
                 if (sortOperation.Succeeded)
                 {
-                    await inventoryController.TryRunNetworkTransaction(sortOperation);
+                    await inventoryController.TryRunNetworkTransaction(sortOperation).AsManaged();
                 }
                 else
                 {
@@ -87,7 +87,7 @@ public static class SortPatches
                     var operation = ItemManipulator.TransferOrMerge(item, targetItem, inventoryController, true);
                     if (operation.Succeeded)
                     {
-                        await inventoryController.TryRunNetworkTransaction(operation);
+                        await inventoryController.TryRunNetworkTransaction(operation).AsManaged();
                     }
                     else
                     {

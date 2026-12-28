@@ -13,7 +13,7 @@ public static class OpenInteractions
 {
     public static ContextInteractions<EItemInfoButton> Create(ItemContext itemContext, ItemUiContext itemUiContext)
     {
-        var menu = new ContextInteractions<EItemInfoButton>(itemUiContext);
+        var menu = DynamicContextInteractions.Create(itemUiContext);
         menu.AddDynamicInteraction("UIFixesOpenAll", "All", (Il2CppSystem.Action)new Action(() =>
             OpenAll(itemContext, itemUiContext)), null, null, null);
         return menu;

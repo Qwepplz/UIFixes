@@ -638,6 +638,6 @@ public static class ContextMenuPatches
     private static int GetPlayerRubles(ItemUiContext itemUiContext)
     {
         Stash stash = itemUiContext.R().InventoryController.Inventory.Stash;
-        return stash == null ? 0 : InventoryExtension.GetMoneySums(stash.Grid.ContainedItems.Keys)[ECurrencyType.RUB];
+        return stash == null ? 0 : InventoryExtension.GetMoneySums(stash.GetAllItems())[ECurrencyType.RUB];
     }
 }

@@ -27,7 +27,7 @@ internal static class EmptySlotMenu
         }
 
         var ragfair = uiContext.Session.RagFair;
-        var interactions = new ContextInteractions<EItemInfoButton>(uiContext);
+        var interactions = DynamicContextInteractions.Create(uiContext);
         Il2CppSystem.Action search = (Il2CppSystem.Action)new Action(() =>
         {
             uiContext.ContextMenu.Close();

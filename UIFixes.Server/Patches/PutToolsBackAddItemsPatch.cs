@@ -185,7 +185,7 @@ public class PutToolsBackAddItemsPatch : AbstractPatch
 
         tool.ParentId = original.ParentId;
         tool.SlotId = original.SlotId;
-        tool.Location = position with { };
+        tool.Location = new ItemLocationOrIndex(position with { });
         return true;
     }
 
