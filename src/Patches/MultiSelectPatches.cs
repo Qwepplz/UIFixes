@@ -529,7 +529,7 @@ public static class MultiSelectPatches
             }
 
             var taskSerializer = MultiSelect.CreateTaskSerializer(itemUiContext.gameObject);
-            taskSerializer.Initialize(
+            taskSerializer?.Initialize(
                 MultiSelect.ItemContexts.Where(ic => ic.Item != itemToSelect),
                 ic => __instance._offerContext.SelectItem(ic.Item));
         }
@@ -617,6 +617,12 @@ public static class MultiSelectPatches
         }
     }
 
+    private static nint DragContext(ItemView view)
+    {
+        var dragged = view.DraggedItemView;
+        return dragged != null ? dragged.ItemContext?.Pointer ?? 0 : 0;
+    }
+
     public class BeginDragPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
@@ -625,21 +631,26 @@ public static class MultiSelectPatches
         }
 
         [PatchPrefix]
-        public static bool Prefix()
+        public static bool Prefix(ItemView __instance, out nint __state)
         {
-            // Disable drag if shift is down
+            __state = DragContext(__instance);
             return !Input.GetKey(KeyCode.LeftShift) && !Input.GetKey(KeyCode.RightShift);
         }
 
         [PatchPostfix]
-        public static void Postfix(ItemView __instance)
+        public static void Postfix(ItemView __instance, PointerEventData eventData, nint __state, bool __runOriginal)
         {
-            if (!MultiSelect.Active)
+            var context = DragContext(__instance);
+            if (!__runOriginal || context == __state || !CurrentDrop.BeginDrag(eventData.button == PointerEventData.InputButton.Left, context))
             {
                 return;
             }
 
-            MultiSelect.ShowDragCount(__instance.DraggedItemView);
+            GridDropErrorLogged = false;
+            if (MultiSelect.Active)
+            {
+                MultiSelect.ShowDragCount(__instance.DraggedItemView);
+            }
         }
     }
 
@@ -650,10 +661,19 @@ public static class MultiSelectPatches
             return AccessTools.Method(typeof(ItemView), nameof(ItemView.OnEndDrag));
         }
 
-        [PatchPostfix]
-        public static void Postfix()
+        [PatchPrefix]
+        public static void Prefix(ItemView __instance, out nint __state)
         {
-            HidePreviews();
+            __state = DragContext(__instance);
+        }
+
+        [PatchPostfix]
+        public static void Postfix(PointerEventData eventData, nint __state, bool __runOriginal)
+        {
+            if (__runOriginal && CurrentDrop.EndDrag(eventData.button == PointerEventData.InputButton.Left, __state))
+            {
+                HidePreviews();
+            }
         }
     }
 
@@ -767,6 +787,228 @@ public static class MultiSelectPatches
         }
     }
 
+    private static readonly GridDrop CurrentDrop = new();
+    private static bool GridDropErrorLogged;
+
+    private static object ActiveOwner
+    {
+        get
+        {
+            var owner = MultiSelect.TaskSerializer;
+            return owner != null && owner.isActiveAndEnabled ? owner : null;
+        }
+    }
+
+    private static string ChildItemId(DragItemContext context)
+    {
+        return context is { IgnoreLocation: true } ? context.Item?.Id : null;
+    }
+
+    private static DropRoute RouteDrop(nint view, DragItemContext context, bool validating = false)
+    {
+        return CurrentDrop.Route(view, context?.Pointer ?? 0, !InPatch && MultiSelect.Active, ActiveOwner,
+            validating, validating ? ChildItemId(context) : null);
+    }
+
+    private static GridSearch SearchParameters(GridItemAddress origin, bool verticalFirst, bool disableMerge)
+    {
+        var location = origin?.LocationInGrid;
+        return new(origin?.Grid.Pointer ?? 0, location?.x ?? 0, location?.y ?? 0, verticalFirst, disableMerge);
+    }
+
+    private static GridSearch ActiveSearch => CurrentDrop.Search ?? SearchParameters(FindOrigin, FindVerticalFirst, DisableMerge);
+
+    private static bool IsLocalGrid(GridView view)
+    {
+        var player = Singleton<GameWorld>.Instance?.MainPlayer;
+        return player != null && player.InventoryController != null &&
+            view._itemController?.Pointer == player.InventoryController.Pointer;
+    }
+
+    private static bool IsOrdinaryGrid(GridView view)
+    {
+        return view is not (TradingGridView or TradingTableGridView or ArenaEftItemTransferGridView or ArenaEftItemTransferStashGridView) &&
+            view.Grid is not ReferenceGrid && view.Grid.ParentItem is not SortingTable && IsLocalGrid(view);
+    }
+
+    private static bool IsGridDrop(GridView view, DragItemContext dragged, ItemContext target)
+    {
+        if (!Plugin.InRaid() || target != null || MultiSelect.Count < 2 || SwapPatches.IsForceSwapPressed() ||
+            dragged.IgnoreLocation || !IsOrdinaryGrid(view))
+        {
+            return false;
+        }
+
+        return MultiSelect.ItemContexts.Any(context => context.Item == dragged.Item) &&
+            MultiSelect.ItemContexts.All(context => context.ItemAddress is GridItemAddress &&
+                !context.IgnoreLocation && context.Item is not CollectiveItem) &&
+            (view.Grid.ParentItem is not SearchableItem container || view._itemController.SearchController.IsSearched(container));
+    }
+
+    private static bool CanMoveItem(ItemController controller, DragItemContext context)
+    {
+        return context?.Source is { Searched: true, ModificationAvailable: true, DragAvailable: true } &&
+            context.Item.PinLockState != EItemPinLockState.Locked && !controller.HasItemBlockInteractionsAction(context.Item);
+    }
+
+    private static GridView ViewForGrid(GridView view, Grid grid)
+    {
+        return view.Grid.Pointer == grid.Pointer ? view :
+            view.transform.parent.GetComponentsInChildren<GridView>().FirstOrDefault(other => other.Grid?.Pointer == grid.Pointer);
+    }
+
+    private static bool CanDropAt(GridView view, DragItemContext context, ItemRotation rotation)
+    {
+        if (view == null || !view.isActiveAndEnabled || view._nonInteractable || !IsOrdinaryGrid(view) ||
+            view.SourceContext is not { ModificationAvailable: true } source || !source.IsDropAvailable(context))
+        {
+            return false;
+        }
+
+        var locked = source.RotationLock;
+        return locked == null || !locked.HasValue || locked.Value == context.ItemRotation && locked.Value == rotation;
+    }
+
+    private static GridCell Cell(GridItemAddress address)
+    {
+        var location = address.LocationInGrid;
+        return new(address.Grid.ParentItem.Id, address.Grid.ID, location.x, location.y, location.r == ItemRotation.Vertical);
+    }
+
+    private static bool RequiresOriginalDrop(OperationResult operation)
+    {
+        return operation?.Value is SplitResult or TransferResult or MergeResult or SwapResult or IMagOperationResult
+            or MoveResult { ItemsDestroyRequired: true } or MoveResult { DestroysMainItem: true };
+    }
+
+#nullable enable annotations
+    private static GridMove[]? ProbeGridDrop(GridView view, DragItemContext dragged, GridItemAddress hovered,
+        bool preview, out OperationResult operation)
+    {
+        operation = default;
+        var previous = (FindOrigin, FindVerticalFirst, DisableMerge, DisableMagnify, InPatch);
+        var operations = new Stack<OperationResult>();
+        OperationResult current = default;
+        OperationResult first = default;
+
+        void Rollback() => GridDrop.Rollback(operations, applied => applied.Value.RollBack());
+
+        try
+        {
+            var controller = view._itemController;
+            if (MultiSelect.TaskSerializer != null || controller.Locked ||
+                dragged.Item.CurrentAddress is not GridItemAddress source ||
+                !view.Grid.LiesWithinGrid(dragged.Item, hovered.LocationInGrid) ||
+                !GridDrop.CanUseOrigin(new(dragged.Item.Id, Cell(source), Cell(hovered)), view.Grid.GetItemAt(hovered.LocationInGrid)?.Id))
+            {
+                return null;
+            }
+
+            if (!ItemManipulator.CanTransferTo(hovered, controller, out var error))
+            {
+                operation = new(error);
+                return null;
+            }
+
+            InPatch = DisableMerge = DisableMagnify = true;
+            var ordered = MultiSelect.SortedItemContexts(dragged).Select(context => (
+                Context: context,
+                Id: context.Item.Id,
+                From: Cell((GridItemAddress)context.Item.CurrentAddress),
+                Origin: GetTargetGridAddress(dragged, context, hovered),
+                Vertical: context.ItemRotation == ItemRotation.Vertical));
+
+            var moves = CurrentDrop.Probe(ordered, entry =>
+            {
+                var context = entry.Context;
+                if (!CanMoveItem(controller, context) || !CanDropAt(view, context, context.ItemRotation))
+                {
+                    return null;
+                }
+
+                FindOrigin = entry.Origin;
+                FindVerticalFirst = entry.Vertical;
+                current = first == null
+                    ? controller.ExecutePossibleAction(context, hovered, false, false)
+                    : controller.ExecutePossibleAction(context, view.Grid.ParentItem, false, false);
+                FindOrigin = null;
+                FindVerticalFirst = false;
+
+                GridCell to;
+                if (current.Error is ItemManipulator.ItemAlreadyThereError)
+                {
+                    current = new(new IgnoreDiscardLimitsResult());
+                    to = entry.From;
+                }
+                else
+                {
+                    if (current.Failed)
+                    {
+                        return null;
+                    }
+
+                    operations.Push(current);
+                    if (current.Value is not MoveResult move || RequiresOriginalDrop(current) ||
+                        move.Item.Id != entry.Id || move.To is not GridItemAddress target ||
+                        target.Grid.ParentItem.Id != view.Grid.ParentItem.Id || !controller.CanExecute(current.Value))
+                    {
+                        return null;
+                    }
+
+                    if ((target.Grid.Pointer != view.Grid.Pointer || target.LocationInGrid.r != context.ItemRotation) &&
+                        !CanDropAt(ViewForGrid(view, target.Grid), context, target.LocationInGrid.r))
+                    {
+                        return null;
+                    }
+
+                    to = Cell(target);
+                }
+
+                if (preview && first != null)
+                {
+                    ShowPreview(view, context, current);
+                }
+
+                first ??= current;
+                return new GridMove(entry.Id, entry.From, to);
+            }, Rollback);
+
+            operation = moves != null ? first : current;
+            if (moves == null && current?.Succeeded == true && !RequiresOriginalDrop(current))
+            {
+                operation = new NoPossibleActionsError(dragged.Item);
+            }
+            else if (operation?.Error is NoFreeSpaceError noRoom)
+            {
+                operation = new(new GridViewCanAcceptPatch.DisplayableErrorWrapper(noRoom));
+            }
+
+            if (moves == null)
+            {
+                HidePreviews();
+            }
+
+            return moves;
+        }
+        catch (Exception exception)
+        {
+            operation = default;
+            HidePreviews();
+            if (!GridDropErrorLogged || CurrentDrop.RollbackFailed)
+            {
+                GridDropErrorLogged = true;
+                Plugin.Instance.Logger.LogError(exception);
+            }
+
+            return null;
+        }
+        finally
+        {
+            (FindOrigin, FindVerticalFirst, DisableMerge, DisableMagnify, InPatch) = previous;
+        }
+    }
+#nullable restore annotations
+
     public class GridViewCanAcceptPatch : ModulePatch
     {
         internal static void RegisterError() => ClassInjector.RegisterTypeInIl2Cpp<DisplayableErrorWrapper>();
@@ -777,22 +1019,28 @@ public static class MultiSelectPatches
         }
 
         [PatchPrefix]
-        public static bool Prefix(
+        internal static bool Prefix(
             GridView __instance,
             DragItemContext itemContext,
             ItemContext targetItemContext,
             ref OperationResult operation,
-            ref bool __result)
+            ref bool __result,
+            out GridSearch? __state)
         {
-            if (InPatch || !MultiSelect.Active)
+            var route = CurrentDrop.BeginGridValidation(__instance.Pointer, itemContext?.Pointer ?? 0,
+                !InPatch && MultiSelect.Active, ActiveOwner, ChildItemId(itemContext), out __state);
+            if (route == DropRoute.Reject)
+            {
+                operation = default;
+                __result = false;
+                return false;
+            }
+
+            if (route == DropRoute.Native)
             {
                 return true;
             }
 
-            MultiGrid.Cache(__instance);
-
-            // Reimplementing this in order to control the simulate param. Need to *not* simulate, 
-            // then rollback myself in order to test multiple items going in
             operation = default;
             __result = false;
 
@@ -828,7 +1076,18 @@ public static class MultiSelectPatches
                 return false;
             }
 
+            MultiGrid.Cache(__instance);
             Item targetItem = __instance.GetTargetItem(targetItemContext);
+            if (targetItem == null && IsGridDrop(__instance, itemContext, targetItemContext))
+            {
+                var moves = ProbeGridDrop(__instance, itemContext, hoveredAddress, true, out operation);
+                if (!RequiresOriginalDrop(operation))
+                {
+                    __result = moves != null;
+                    return false;
+                }
+            }
+
             DisableMerge = targetItem == null;
             DisableMagnify = true;
             bool isGridPlacement = targetItem == null;
@@ -917,6 +1176,12 @@ public static class MultiSelectPatches
             return false;
         }
 
+        [PatchFinalizer]
+        internal static void Finalizer(GridSearch? __state)
+        {
+            CurrentDrop.RestoreSearch(__state);
+        }
+
         // GridView.HighlightItemViewPosition has a blacklist of errors it won't show, but it shows other types.
         // Wrapping an error can get past that
         public sealed class DisplayableErrorWrapper : InventoryError
@@ -943,6 +1208,51 @@ public static class MultiSelectPatches
         }
     }
 
+    private static IEnumerable<string> MemberIds(CollectiveItem collective)
+    {
+        foreach (var member in collective.Items)
+        {
+            yield return member.Id;
+        }
+    }
+
+    private static async Task AcceptQueuedItem(MultiSelectItemContextTaskSerializer owner, nint view,
+        DragItemContext context, ItemContext target, Func<Il2CppSystem.Threading.Tasks.Task> accept, GridSearch? search = null)
+    {
+        var memberIds = context.Item is CollectiveItem collective ? MemberIds(collective) : null;
+        using var watcher = !Plugin.InRaid() || context.Item is not Ammo ? NetworkTransactionWatcher.WatchNext() : null;
+        await CurrentDrop.InvokeNative(owner, view, context.Pointer, memberIds, () => accept().AsManaged(), search);
+
+        if (watcher != null)
+        {
+            if (watcher.Started())
+            {
+                await watcher.Task;
+            }
+
+            return;
+        }
+
+        if (target?.Item is Magazine)
+        {
+            await (LoadMagazinePatch.CurrentTask ?? Task.CompletedTask);
+            LoadMagazinePatch.CurrentTask = null;
+        }
+        else if (target?.Item is Weapon weapon)
+        {
+            if (weapon.SupportsInternalReload)
+            {
+                await (LoadWeaponWithAmmoPatch.CurrentTask ?? Task.CompletedTask);
+                LoadWeaponWithAmmoPatch.CurrentTask = null;
+            }
+            else if (weapon.IsMultiBarrel)
+            {
+                await (LoadMultiBarrelWeaponPatch.CurrentTask ?? Task.CompletedTask);
+                LoadMultiBarrelWeaponPatch.CurrentTask = null;
+            }
+        }
+    }
+
     public class GridViewAcceptItemPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
@@ -957,24 +1267,67 @@ public static class MultiSelectPatches
             ItemContext targetItemContext,
             ref Il2CppSystem.Threading.Tasks.Task __result)
         {
-            // Need to fully implement AcceptItem for the sorting table - normally that just uses null targetItemContext
-            if (InPatch && targetItemContext?.Item is SortingTable)
+            var route = RouteDrop(__instance.Pointer, itemContext);
+            if (route == DropRoute.Reject)
             {
-                MoveToSortingTable(__instance, itemContext, __instance._itemUiContext, __instance._itemController);
                 __result = Il2CppSystem.Threading.Tasks.Task.CompletedTask;
                 return false;
             }
 
-            if (InPatch || !MultiSelect.Active)
+            if (route == DropRoute.Native)
             {
                 return true;
             }
 
-            InPatch = true;
-            DisableMerge = targetItemContext == null;
+            if (__instance.Grid == null || __instance._nonInteractable)
+            {
+                __result = Il2CppSystem.Threading.Tasks.Task.CompletedTask;
+                return false;
+            }
 
             LocationInGrid hoveredLocation = __instance.CalculateItemLocation(itemContext);
             GridItemAddress hoveredAddress = new Grid.ProtectedGridItemAddress(__instance.Grid, hoveredLocation);
+            if (IsGridDrop(__instance, itemContext, targetItemContext))
+            {
+                __result = Il2CppSystem.Threading.Tasks.Task.CompletedTask;
+                HidePreviews();
+                if (!__instance.isActiveAndEnabled || itemContext.Item.CheckAction(hoveredAddress).Failed)
+                {
+                    return false;
+                }
+
+                MultiGrid.Cache(__instance);
+                var moves = ProbeGridDrop(__instance, itemContext, hoveredAddress, false, out var operation);
+                if (moves != null)
+                {
+                    var owner = MultiSelect.CreateTaskSerializer(__instance.gameObject);
+                    if (owner != null)
+                    {
+                        __result = RunGridDrop(__instance, moves, owner).ToIl2Cpp();
+                        __instance._itemUiContext.Tooltip?.Close();
+                    }
+                    return false;
+                }
+
+                if (!RequiresOriginalDrop(operation))
+                {
+                    if (operation?.Error is InventoryError error)
+                    {
+                        NotificationManager.DisplayWarningNotification(error.GetLocalizedDescription());
+                    }
+
+                    return false;
+                }
+            }
+
+            var serializer = MultiSelect.CreateTaskSerializer(__instance.gameObject);
+            if (serializer == null)
+            {
+                __result = Il2CppSystem.Threading.Tasks.Task.CompletedTask;
+                return false;
+            }
+
+            bool disableMerge = targetItemContext == null;
 
             if (targetItemContext == null && __instance.Grid.ParentItem is SortingTable)
             {
@@ -982,15 +1335,11 @@ public static class MultiSelectPatches
                 targetItemContext = new DefaultItemContext(__instance.Grid.ParentItem, EItemViewType.Empty);
             }
 
-            var serializer = MultiSelect.CreateTaskSerializer(__instance.gameObject);
             bool firstDrop = true;
             var task = serializer.Initialize(
                 MultiSelect.SortedItemContexts(itemContext),
                 async selectedItemContext =>
                 {
-                    FindOrigin = GetTargetGridAddress(itemContext, selectedItemContext, hoveredAddress);
-                    FindVerticalFirst = selectedItemContext.ItemRotation == ItemRotation.Vertical;
-
                     ItemContext dropTarget = targetItemContext;
                     if (!firstDrop && (dropTarget?.Searched != true || dropTarget.Item == null) && !SwapPatches.IsForceSwapPressed())
                     {
@@ -1003,55 +1352,168 @@ public static class MultiSelectPatches
 
                     firstDrop = false;
 
-                    // Depending on a bunch of stuff and special cases for bullets, need to await different things
-                    if (!Plugin.InRaid() || selectedItemContext.Item is not Ammo)
-                    {
-                        using var watcher = NetworkTransactionWatcher.WatchNext();
-                        await __instance.AcceptItem(selectedItemContext, dropTarget);
+                    var origin = GetTargetGridAddress(itemContext, selectedItemContext, hoveredAddress);
+                    var search = SearchParameters(origin, selectedItemContext.ItemRotation == ItemRotation.Vertical, disableMerge);
 
-                        // I have no way of knowing that AcceptItem succeeded - it doesn't wait
-                        // To allow partial success, there will be failures
-                        // The network call should have least started by now in the success case
-                        if (watcher.Started())
+                    Il2CppSystem.Threading.Tasks.Task Accept()
+                    {
+                        if (dropTarget?.Item is SortingTable)
                         {
-                            await watcher.Task;
+                            MoveToSortingTable(__instance, selectedItemContext, __instance._itemUiContext, __instance._itemController);
+                            return Il2CppSystem.Threading.Tasks.Task.CompletedTask;
                         }
 
-                        return;
+                        return __instance.AcceptItem(selectedItemContext, dropTarget);
                     }
 
-                    // InRaid and dealing with bullets
-                    await __instance.AcceptItem(selectedItemContext, dropTarget); // Will return immediately
-                    if (dropTarget?.Item is Magazine)
-                    {
-                        await (LoadMagazinePatch.CurrentTask ?? Task.CompletedTask);
-                        LoadMagazinePatch.CurrentTask = null;
-                    }
-                    else if (dropTarget?.Item is Weapon weapon)
-                    {
-                        if (weapon.SupportsInternalReload)
-                        {
-                            await (LoadWeaponWithAmmoPatch.CurrentTask ?? Task.CompletedTask);
-                            LoadWeaponWithAmmoPatch.CurrentTask = null;
-                        }
-                        else if (weapon.IsMultiBarrel)
-                        {
-                            await (LoadMultiBarrelWeaponPatch.CurrentTask ?? Task.CompletedTask);
-                            LoadMultiBarrelWeaponPatch.CurrentTask = null;
-                        }
-                    }
+                    await AcceptQueuedItem(serializer, __instance.Pointer, selectedItemContext, dropTarget, Accept, search);
                 });
 
             __result = task.ToIl2Cpp();
-            _ = task.ContinueWith(_ =>
-            {
-                InPatch = false;
-                FindOrigin = null;
-                FindVerticalFirst = false;
-                DisableMerge = false;
-            });
-
             return false;
+        }
+
+        private static async Task RunGridDrop(GridView view, GridMove[] moves, MultiSelectItemContextTaskSerializer owner)
+        {
+            int index = 0;
+            string failure = null;
+            try
+            {
+                var result = await owner.InitializeUntilFailure(moves, move =>
+                {
+                    index++;
+                    return SubmitGridMove(view, move, owner);
+                });
+
+                if (!result.Succeed)
+                {
+                    failure = $"{result.Error} ({result.ErrorCode})";
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                failure = exception.ToString();
+            }
+            finally
+            {
+                if (MultiSelect.ReleaseTaskSerializer(owner))
+                {
+                    HidePreviews();
+                    if (failure != null)
+                    {
+                        var move = moves[Math.Max(index - 1, 0)];
+                        Plugin.Instance.Logger.LogWarning($"Grid drop {index}/{moves.Length} {move.ItemId} -> {move.To} failed: {failure}");
+                    }
+                }
+            }
+        }
+
+        private static bool CurrentBatch(MultiSelectItemContextTaskSerializer owner)
+        {
+            return ReferenceEquals(MultiSelect.TaskSerializer, owner) && owner != null && owner.isActiveAndEnabled;
+        }
+
+        private static Grid TargetGrid(GridView view, GridCell cell)
+        {
+            if (view == null || !view.isActiveAndEnabled || view.Grid?.ParentItem is not { } parent ||
+                parent.Id != cell.ParentId || !IsLocalGrid(view))
+            {
+                return null;
+            }
+
+            return parent.Grids.FirstOrDefault(grid => grid.ID == cell.GridId);
+        }
+
+        private static async Task<IResult> SubmitGridMove(GridView view, GridMove move, MultiSelectItemContextTaskSerializer owner)
+        {
+            if (!CurrentBatch(owner))
+            {
+                throw new OperationCanceledException();
+            }
+
+            var grid = TargetGrid(view, move.To);
+            if (grid == null || view._nonInteractable || view._itemController.Locked ||
+                grid.ParentItem is SearchableItem container && !view._itemController.SearchController.IsSearched(container))
+            {
+                return new FailedResult("Recheck: destination unavailable");
+            }
+
+            var controller = view._itemController;
+            var context = MultiSelect.ItemContexts.FirstOrDefault(c => c.Item.Id == move.ItemId);
+            if (!CanMoveItem(controller, context) || context.Item.CurrentAddress is not GridItemAddress source ||
+                Cell(source) != move.From)
+            {
+                return new FailedResult("Recheck: source changed");
+            }
+
+            var rotation = move.To.Vertical ? ItemRotation.Vertical : ItemRotation.Horizontal;
+            if (context.IgnoreLocation || context.Item is CollectiveItem || !CanDropAt(ViewForGrid(view, grid), context, rotation))
+            {
+                return new FailedResult("Recheck: drop not allowed");
+            }
+
+            if (move.From == move.To)
+            {
+                return SuccessfulResult.New;
+            }
+
+            var location = new LocationInGrid(move.To.X, move.To.Y, rotation);
+            if (!grid.LiesWithinGrid(context.Item, location) || !GridDrop.CanUseOrigin(move, grid.GetItemAt(location)?.Id) ||
+                source.Grid.Pointer != grid.Pointer && !grid.HasFreeSpace(context.Item, location))
+            {
+                return new FailedResult("Recheck: destination occupied or outside grid");
+            }
+
+            var address = new Grid.ProtectedGridItemAddress(grid, location);
+            var check = context.Item.CheckAction(address);
+            if (check.Failed)
+            {
+                return new FailedResult($"Recheck: {check.Error}");
+            }
+
+            if (!ItemManipulator.CanTransferTo(address, controller, out var error))
+            {
+                return new FailedResult($"Recheck: {error}");
+            }
+
+            var operation = controller.ExecutePossibleAction(context, address, false, true);
+            if (operation.Failed)
+            {
+                return new FailedResult($"Recheck: {operation.Error}");
+            }
+
+            if (operation.Value is not MoveResult actual || RequiresOriginalDrop(operation) ||
+                actual.From is not GridItemAddress from || actual.To is not GridItemAddress to ||
+                new GridMove(actual.Item.Id, Cell(from), Cell(to)) != move || !controller.CanExecute(operation.Value))
+            {
+                return new FailedResult("Recheck: planned move is no longer available");
+            }
+
+            var result = await controller.TryRunNetworkTransaction(operation).AsManaged();
+            if (!CurrentBatch(owner))
+            {
+                throw new OperationCanceledException();
+            }
+
+            if (!result.Succeed)
+            {
+                return new FailedResult($"Transaction: {result.Error}", result.ErrorCode);
+            }
+
+            var destination = TargetGrid(view, move.To);
+            if (destination == null || !destination.TryFindItem(move.ItemId, out var item) ||
+                item.CurrentAddress is not GridItemAddress position ||
+                !GridDrop.IsConfirmed(move, CurrentBatch(owner), result.Succeed, Cell(position)))
+            {
+                return new FailedResult("Confirmation: item missing or position changed");
+            }
+
+            ItemUiContext.PlayOperationSound(item, operation.Value);
+            return result;
         }
 
         private static void MoveToSortingTable(GridView gridView, DragItemContext itemContext, ItemUiContext itemUiContext, ItemController itemController)
@@ -1081,17 +1543,18 @@ public static class MultiSelectPatches
         [HarmonyPriority(Priority.Last)] // Run after QuickMoveToContainer, which makes assumptions based on the order field
         public static void Prefix(ref ItemManipulator.EMoveItemOrder order)
         {
-            if (!MultiSelect.Active)
+            bool selectionActive = MultiSelect.Active;
+            if (!CurrentDrop.UsesSearchSettings(selectionActive))
             {
                 return;
             }
 
-            if (DisableMerge)
+            if (CurrentDrop.Search?.DisableMerge ?? DisableMerge)
             {
                 order &= ~ItemManipulator.EMoveItemOrder.TryMerge;
             }
 
-            if (IgnoreItemParent)
+            if (selectionActive && IgnoreItemParent)
             {
                 order |= ItemManipulator.EMoveItemOrder.IgnoreItemParent;
             }
@@ -1138,9 +1601,17 @@ public static class MultiSelectPatches
         }
 
         [PatchPrefix]
-        public static bool Prefix(SlotView __instance, ItemContext targetItemContext, ref OperationResult operation, ref bool __result)
+        public static bool Prefix(SlotView __instance, DragItemContext itemContext, ItemContext targetItemContext, ref OperationResult operation, ref bool __result)
         {
-            if (InPatch || !MultiSelect.Active)
+            var route = RouteDrop(__instance.Pointer, itemContext, validating: true);
+            if (route == DropRoute.Reject)
+            {
+                operation = default;
+                __result = false;
+                return false;
+            }
+
+            if (route == DropRoute.Native)
             {
                 return true;
             }
@@ -1155,9 +1626,9 @@ public static class MultiSelectPatches
             }
 
             Stack<OperationResult> operations = new();
-            foreach (DragItemContext itemContext in MultiSelect.SortedItemContexts())
+            foreach (DragItemContext selectedItemContext in MultiSelect.SortedItemContexts())
             {
-                __result = itemContext.CanAccept(__instance.Slot, __instance.ItemController, out operation, false /* simulate */);
+                __result = selectedItemContext.CanAccept(__instance.Slot, __instance.ItemController, out operation, false /* simulate */);
                 if (operation.Succeeded)
                 {
                     operations.Push(operation);
@@ -1192,19 +1663,30 @@ public static class MultiSelectPatches
         }
 
         [PatchPrefix]
-        public static bool Prefix(SlotView __instance, ItemContext targetItemContext, ref Il2CppSystem.Threading.Tasks.Task __result)
+        public static bool Prefix(SlotView __instance, DragItemContext itemContext, ItemContext targetItemContext, ref Il2CppSystem.Threading.Tasks.Task __result)
         {
-            if (InPatch || !MultiSelect.Active)
+            var route = RouteDrop(__instance.Pointer, itemContext);
+            if (route == DropRoute.Reject)
+            {
+                __result = Il2CppSystem.Threading.Tasks.Task.CompletedTask;
+                return false;
+            }
+
+            if (route == DropRoute.Native)
             {
                 return true;
             }
-
-            InPatch = true;
 
             var slotView = __instance;
             var slotViewName = __instance.transform.name;
             var parentTransform = __instance.transform.parent;
             var serializer = MultiSelect.CreateTaskSerializer(__instance is ModSlotView ? parentTransform.gameObject : __instance.gameObject);
+            if (serializer == null)
+            {
+                __result = Il2CppSystem.Threading.Tasks.Task.CompletedTask;
+                return false;
+            }
+
             var task = serializer.Initialize(
                 MultiSelect.SortedItemContexts(),
                 async selectedItemContext =>
@@ -1229,48 +1711,11 @@ public static class MultiSelectPatches
                         }
                     }
 
-                    // Depending on a bunch of stuff and special cases for bullets, need to await different things
-                    if (!Plugin.InRaid() || selectedItemContext.Item is not Ammo)
-                    {
-                        using var watcher = NetworkTransactionWatcher.WatchNext();
-                        await slotView.AcceptItem(selectedItemContext, targetItemContext);
-
-                        // I have no way of knowing that AcceptItem succeeded -it doesn't wait
-                        // To allow partial success, there will be failures
-                        // The network call should have least started by now in the success case
-                        if (watcher.Started())
-                        {
-                            await watcher.Task;
-                        }
-
-                        return;
-                    }
-
-                    // InRaid and dealing with bullets
-                    await slotView.AcceptItem(selectedItemContext, targetItemContext); // Will return immediately
-                    if (targetItemContext?.Item is Magazine)
-                    {
-                        await (LoadMagazinePatch.CurrentTask ?? Task.CompletedTask);
-                        LoadMagazinePatch.CurrentTask = null;
-                    }
-                    else if (targetItemContext?.Item is Weapon weapon)
-                    {
-                        if (weapon.SupportsInternalReload)
-                        {
-                            await (LoadWeaponWithAmmoPatch.CurrentTask ?? Task.CompletedTask);
-                            LoadWeaponWithAmmoPatch.CurrentTask = null;
-                        }
-                        else if (weapon.IsMultiBarrel)
-                        {
-                            await (LoadMultiBarrelWeaponPatch.CurrentTask ?? Task.CompletedTask);
-                            LoadMultiBarrelWeaponPatch.CurrentTask = null;
-                        }
-                    }
+                    await AcceptQueuedItem(serializer, slotView.Pointer, selectedItemContext, targetItemContext,
+                        () => slotView.AcceptItem(selectedItemContext, targetItemContext));
                 });
 
             __result = task.ToIl2Cpp();
-            _ = task.ContinueWith(_ => { InPatch = false; });
-
             return false;
         }
     }
@@ -1569,13 +2014,13 @@ public static class MultiSelectPatches
         [PatchPrefix]
         public static void Prefix(ref Il2CppSystem.Collections.Generic.IEnumerable<IContainer> containersToPut)
         {
-            if (!MultiSelect.Active || FindOrigin == null)
+            var origin = CurrentDrop.UsesSearchSettings(MultiSelect.Active) ? ActiveSearch.Grid : 0;
+            if (origin == 0)
             {
                 return;
             }
 
             var list = containersToPut.ToList();
-            var origin = FindOrigin.Grid.Pointer;
             int originIndex = list.FindIndex(container => container.Pointer == origin);
             if (originIndex < 0)
             {
@@ -1645,13 +2090,19 @@ public static class MultiSelectPatches
             bool invertDimensions,
             ref LocationInGrid __result)
         {
-            if (!MultiSelect.Active || FindOrigin == null || FindOrigin.Grid != __instance)
+            if (!CurrentDrop.UsesSearchSettings(MultiSelect.Active))
             {
                 return true;
             }
 
-            int firstStart = FindOrigin != null ? invertDimensions ? FindOrigin.LocationInGrid.x : FindOrigin.LocationInGrid.y : 0;
-            int secondStart = FindOrigin != null ? invertDimensions ? FindOrigin.LocationInGrid.y : FindOrigin.LocationInGrid.x : 0;
+            var search = ActiveSearch;
+            if (search.Grid != __instance.Pointer)
+            {
+                return true;
+            }
+
+            int firstStart = invertDimensions ? search.X : search.Y;
+            int secondStart = invertDimensions ? search.Y : search.X;
 
             // Walks the first dimension until it finds a row/column with enough space, 
             // then walks down that row/column until it finds a column/row with enough space
@@ -1716,7 +2167,7 @@ public static class MultiSelectPatches
         [PatchPrefix]
         public static void Prefix(ref int itemWidth, ref int itemHeight, ref ItemRotation rotation)
         {
-            if (!MultiSelect.Active || !FindVerticalFirst)
+            if (!CurrentDrop.UsesSearchSettings(MultiSelect.Active) || !(CurrentDrop.Search?.VerticalFirst ?? FindVerticalFirst))
             {
                 return;
             }
@@ -1747,14 +2198,9 @@ public static class MultiSelectPatches
             return;
         }
 
-        if (gridAddress.Grid != gridView.Grid)
+        gridView = ViewForGrid(gridView, gridAddress.Grid);
+        if (gridView == null)
         {
-            GridView otherGridView = gridView.transform.parent.GetComponentsInChildren<GridView>().FirstOrDefault(gv => gv.Grid == gridAddress.Grid);
-            if (otherGridView != null)
-            {
-                ShowPreview(otherGridView, itemContext, operation);
-            }
-
             return;
         }
 
@@ -1800,7 +2246,10 @@ public static class MultiSelectPatches
     {
         foreach (Image preview in Previews)
         {
-            UnityEngine.Object.Destroy(preview.gameObject);
+            if (preview != null)
+            {
+                UnityEngine.Object.Destroy(preview.gameObject);
+            }
         }
 
         Previews.Clear();
