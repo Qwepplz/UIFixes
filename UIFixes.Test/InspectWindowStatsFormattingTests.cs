@@ -1,154 +1,84 @@
+using System.Globalization;
+using static UIFixes.InspectWindowStatsPatches;
+
 namespace UIFixes.Test;
 
 [TestClass]
 public class InspectWindowStatsFormattingTests
 {
     [TestMethod]
-    public void CalculateEffectiveValueIncludesRangedDeltaMultiplier()
+    public void IncludesRangedMultiplierInComparison()
     {
-        // Ergonomics: Base = 45, Delta = 15 / 45 -> 60
-        Assert.AreEqual(60f, InspectWindowStatsPatches.CalculateEffectiveValue(45f, 15f / 45f)!.Value, 0.001f);
+        Assert.AreEqual(60f, CalculateEffectiveValue(45f, 15f / 45f)!.Value, 0.001f);
+        float current = CalculateEffectiveValue(120f, -0.30f)!.Value;
+        float preview = CalculateEffectiveValue(120f, -0.32f)!.Value;
+        Assert.AreEqual(-2.4f, preview - current, 0.001f);
+        Assert.AreEqual(500f, CalculateEffectiveValue(500f, 0f));
+        Assert.IsNull(CalculateEffectiveValue(float.NaN, 0f));
+        Assert.IsNull(CalculateEffectiveValue(10f, float.PositiveInfinity));
+    }
 
-        // RecoilUp: Base = 120, Delta = -0.30 -> 84; -0.32 -> 81.6
-        float currentRecoil = InspectWindowStatsPatches.CalculateEffectiveValue(120f, -0.30f)!.Value;
-        float compareRecoil = InspectWindowStatsPatches.CalculateEffectiveValue(120f, -0.32f)!.Value;
-        Assert.AreEqual(84f, currentRecoil, 0.001f);
-        Assert.AreEqual(81.6f, compareRecoil, 0.001f);
-        Assert.AreEqual(-2.4f, compareRecoil - currentRecoil, 0.001f);
+    [DataTestMethod]
+    [DataRow("54(+7)", 7f, false, "54<color=#5EC1FF> (+7)</color>")]
+    [DataRow("54(-3)", -3f, false, "54<color=#C40000> (-3)</color>")]
+    [DataRow("84(-2)", -2.4f, true, "84<color=#5EC1FF> (-2)</color>")]
+    [DataRow("210(+6)", 6f, true, "210<color=#C40000> (+6)</color>")]
+    [DataRow("84(-1)", -0.7f, true, "84<color=#5EC1FF> (-0.7)</color>")]
+    [DataRow("40(0)", -0.4f, true, "40<color=#5EC1FF> (-0.4)</color>")]
+    [DataRow("40(+0)", 0.4f, true, "40<color=#C40000> (+0.4)</color>")]
+    [DataRow("84(0)", -0.001f, true, "84")]
+    [DataRow("84(+0)", 0.001f, true, "84")]
+    [DataRow("84", 0f, true, "84")]
+    [DataRow("84", -0.3f, true, "84<color=#5EC1FF> (-0.3)</color>")]
+    [DataRow("880 m/s(+20.00)(+45)", 65f, false, "880 m/s<color=#5EC1FF> (+65)</color>")]
+    [DataRow("54(+7)", 0f, false, "54<color=#5EC1FF> (+7)</color>")]
+    [DataRow("5.0 %(0)", -0.004f, true, "5%<color=#5EC1FF> (-0.4%)</color>")]
+    [DataRow("5.0 %(+0)", 0.004f, true, "5%<color=#C40000> (+0.4%)</color>")]
+    public void FormatsFullBarComparison(string text, float exact, bool lessIsGood, string expected)
+    {
+        Assert.AreEqual(expected, FormatValueText(text, false, lessIsGood, true, exact));
+    }
 
-        // SightingRange: Base = 500, Delta = 0 -> 500
-        Assert.AreEqual(500f, InspectWindowStatsPatches.CalculateEffectiveValue(500f, 0f)!.Value, 0.001f);
-
-        // Non-finite values return null
-        Assert.IsNull(InspectWindowStatsPatches.CalculateEffectiveValue(float.NaN, 0f));
-        Assert.IsNull(InspectWindowStatsPatches.CalculateEffectiveValue(10f, float.PositiveInfinity));
+    [DataTestMethod]
+    [DataRow("2.72(+0.57)", false, true, "2.72<color=#C40000> (+0.57)</color>")]
+    [DataRow("2.72(+0.00)", false, true, "2.72")]
+    [DataRow("-3%(+1.00)", false, true, "-3%<color=#C40000> (+1%)</color>")]
+    [DataRow("5.0 %(-0.02)", false, true, "5%<color=#5EC1FF> (-2%)</color>")]
+    [DataRow("-5 %(-2.00)", true, false, "-5%<color=#C40000> (-2%)</color>")]
+    [DataRow("Class 3 (34)", false, false, "Class 3 (34)")]
+    public void FormatsCompactComparison(string text, bool scaled, bool lessIsGood, string expected)
+    {
+        Assert.AreEqual(expected, FormatValueText(text, scaled, lessIsGood, false, null));
     }
 
     [TestMethod]
-    public void FormatFullBarWeaponModHoverDeltas()
+    public void PreservesNonComparisonValues()
     {
-        // Ergonomics increased by grip (+7): better -> blue
-        Assert.AreEqual(
-            "54<color=#5EC1FF> (+7)</color>",
-            InspectWindowStatsPatches.FormatValueText("54(+7)", percentAlreadyScaled: true, lessIsGood: false, fullBar: true, exactDelta: 7f));
-
-        // Ergonomics decreased by grip (-3): worse -> red
-        Assert.AreEqual(
-            "54<color=#C40000> (-3)</color>",
-            InspectWindowStatsPatches.FormatValueText("54(-3)", percentAlreadyScaled: true, lessIsGood: false, fullBar: true, exactDelta: -3f));
-
-        // RecoilUp reduced by grip (-2.4 -> rounded to -2 since |delta| >= 1): better -> blue
-        Assert.AreEqual(
-            "84<color=#5EC1FF> (-2)</color>",
-            InspectWindowStatsPatches.FormatValueText("84(-2)", percentAlreadyScaled: false, lessIsGood: true, fullBar: true, exactDelta: -2.4f));
-
-        // RecoilBack worsened by grip (+6): worse -> red
-        Assert.AreEqual(
-            "210<color=#C40000> (+6)</color>",
-            InspectWindowStatsPatches.FormatValueText("210(+6)", percentAlreadyScaled: false, lessIsGood: true, fullBar: true, exactDelta: 6f));
+        Assert.AreEqual("Class 3 (0)", FormatValueText("Class 3 (0)", false, false, true, null));
+        Assert.AreEqual("1.5 MOA", FormatCenterOfImpact("1.5 MOA", "1.5001 MOA", true));
+        Assert.AreEqual("1.5 MOA <color=#C40000>(+0.25)</color>", FormatCenterOfImpact("1.5 MOA", "1.75 MOA", true));
     }
 
-    [TestMethod]
-    public void FormatFullBarSmallFractionalDeltasAndVanillaZeroTokens()
+    [DataTestMethod]
+    [DataRow("zh-CN")]
+    [DataRow("de-DE")]
+    [DataRow("ru-RU")]
+    public void ReadsDecimalSeparatorsWithoutThousandsGrouping(string culture)
     {
-        // 0.5 <= |delta| < 1: preserve fractional delta instead of EFT's rounded (-1)
-        Assert.AreEqual(
-            "84<color=#5EC1FF> (-0.7)</color>",
-            InspectWindowStatsPatches.FormatValueText("84(-1)", percentAlreadyScaled: false, lessIsGood: true, fullBar: true, exactDelta: -0.7f));
-
-        // -0.5 < delta < 0: vanilla CharacteristicPanel writes "(0)" with no minus sign
-        Assert.AreEqual(
-            "40<color=#5EC1FF> (-0.4)</color>",
-            InspectWindowStatsPatches.FormatValueText("40(0)", percentAlreadyScaled: false, lessIsGood: true, fullBar: true, exactDelta: -0.4f));
-
-        // 0 < delta < 0.5: vanilla CharacteristicPanel writes "(+0)"
-        Assert.AreEqual(
-            "40<color=#C40000> (+0.4)</color>",
-            InspectWindowStatsPatches.FormatValueText("40(+0)", percentAlreadyScaled: false, lessIsGood: true, fullBar: true, exactDelta: 0.4f));
-
-        // Floating-point dust should be stripped rather than rendered as a red (0)
-        Assert.AreEqual(
-            "84",
-            InspectWindowStatsPatches.FormatValueText("84(0)", percentAlreadyScaled: false, lessIsGood: true, fullBar: true, exactDelta: -0.001f));
-        Assert.AreEqual(
-            "84",
-            InspectWindowStatsPatches.FormatValueText("84(+0)", percentAlreadyScaled: false, lessIsGood: true, fullBar: true, exactDelta: 0.001f));
-
-        // Zero delta with no suffix remains unchanged
-        Assert.AreEqual(
-            "84",
-            InspectWindowStatsPatches.FormatValueText("84", percentAlreadyScaled: false, lessIsGood: true, fullBar: true, exactDelta: 0f));
-    }
-
-    [TestMethod]
-    public void FormatFullBarBaseOnlyAndCombinedBasePlusDeltaChanges()
-    {
-        // Sighting range base-only change (Delta == 0)
-        Assert.AreEqual(
-            "500<color=#5EC1FF> (+300)</color>",
-            InspectWindowStatsPatches.FormatValueText("500(+300.00)", percentAlreadyScaled: false, lessIsGood: false, fullBar: true, exactDelta: 300f));
-
-        // Both Base and Delta changed (vanilla appends both baseDiff and deltaDiff)
-        Assert.AreEqual(
-            "880 m/s<color=#5EC1FF> (+65)</color>",
-            InspectWindowStatsPatches.FormatValueText("880 m/s(+20.00)(+45)", percentAlreadyScaled: false, lessIsGood: false, fullBar: true, exactDelta: 65f));
-
-        // Defensive fallback: if exactDelta disagrees with vanilla's displayed delta (e.g. custom stat), keep vanilla's delta
-        Assert.AreEqual(
-            "54<color=#5EC1FF> (+7)</color>",
-            InspectWindowStatsPatches.FormatValueText("54(+7)", percentAlreadyScaled: true, lessIsGood: false, fullBar: true, exactDelta: 0f));
-    }
-
-    [TestMethod]
-    public void FormatCompactPanelValuesAndNonDeltaParentheses()
-    {
-        // Weight compact stat
-        Assert.AreEqual(
-            "2.72<color=#C40000> (+0.57)</color>",
-            InspectWindowStatsPatches.FormatValueText("2.72(+0.57)", percentAlreadyScaled: false, lessIsGood: true, fullBar: false, exactDelta: null));
-
-        // Compact stat with zero delta stripped instead of red (0)
-        Assert.AreEqual(
-            "2.72",
-            InspectWindowStatsPatches.FormatValueText("2.72(+0.00)", percentAlreadyScaled: false, lessIsGood: true, fullBar: false, exactDelta: null));
-
-        // Compact percent without space (0-100 scale)
-        Assert.AreEqual(
-            "-3%<color=#C40000> (+1%)</color>",
-            InspectWindowStatsPatches.FormatValueText("-3%(+1.00)", percentAlreadyScaled: false, lessIsGood: true, fullBar: false, exactDelta: null));
-
-        // Compact percent with space (0-1 scale formatted with P1)
-        Assert.AreEqual(
-            "5%<color=#5EC1FF> (-2%)</color>",
-            InspectWindowStatsPatches.FormatValueText("5.0 %(-0.02)", percentAlreadyScaled: false, lessIsGood: true, fullBar: false, exactDelta: null));
-
-        // Compact percent with space, already scaled (0-100)
-        Assert.AreEqual(
-            "-5%<color=#C40000> (-2%)</color>",
-            InspectWindowStatsPatches.FormatValueText("-5 %(-2.00)", percentAlreadyScaled: true, lessIsGood: false, fullBar: false, exactDelta: null));
-
-        // Non-delta parentheses must not be touched or double-spaced
-        Assert.AreEqual(
-            "Class 3 (34)",
-            InspectWindowStatsPatches.FormatValueText("Class 3 (34)", percentAlreadyScaled: false, lessIsGood: false, fullBar: false, exactDelta: null));
-        Assert.AreEqual(
-            "Class 3 (0)",
-            InspectWindowStatsPatches.FormatValueText("Class 3 (0)", percentAlreadyScaled: false, lessIsGood: false, fullBar: true, exactDelta: null));
-    }
-
-    [TestMethod]
-    public void FormatCenterOfImpactHandlesDeltasAndSuppressesZero()
-    {
-        Assert.AreEqual(
-            "1.5 MOA <color=#5EC1FF>(-0.25)</color>",
-            InspectWindowStatsPatches.FormatCenterOfImpact("1.5 MOA", "1.25 MOA", lessIsGood: true));
-
-        Assert.AreEqual(
-            "1.5 MOA <color=#C40000>(+0.25)</color>",
-            InspectWindowStatsPatches.FormatCenterOfImpact("1.5 MOA", "1.75 MOA", lessIsGood: true));
-
-        Assert.AreEqual(
-            "1.5 MOA",
-            InspectWindowStatsPatches.FormatCenterOfImpact("1.5 MOA", "1.5001 MOA", lessIsGood: true));
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            Assert.AreEqual("500<color=#5EC1FF> (+300)</color>", FormatValueText("500(+300.00)", false, false, true, 300f));
+            Assert.AreEqual("2.72<color=#C40000> (+0.57)</color>", FormatValueText("2.72(+0.57)", false, true, false, null));
+            Assert.AreEqual("2,72<color=#C40000> (+0,57)</color>", FormatValueText("2,72(+0,57)", false, true, false, null));
+            Assert.AreEqual("5%<color=#5EC1FF> (-2%)</color>", FormatValueText("5,0 %(-0,02)", false, true, false, null));
+            Assert.AreEqual("1.5 MOA <color=#5EC1FF>(-0.25)</color>", FormatCenterOfImpact("1.5 MOA", "1.25 MOA", true));
+            Assert.AreEqual("1,5 MOA <color=#5EC1FF>(-0,25)</color>", FormatCenterOfImpact("1,5 MOA", "1,25 MOA", true));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 }

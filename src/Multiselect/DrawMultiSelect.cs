@@ -5,7 +5,6 @@ using Comfort.Common;
 using EFT.UI;
 using EFT.UI.Chat;
 using EFT.UI.DragAndDrop;
-using Il2CppInterop.Runtime.Attributes;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -30,7 +29,6 @@ public class DrawMultiSelect(System.IntPtr pointer) : MonoBehaviour(pointer)
 
     private readonly List<Type> _blockedTypes = [];
 
-    [HideFromIl2Cpp]
     public void Block<T>()
     {
         _blockedTypes.Add(typeof(T));

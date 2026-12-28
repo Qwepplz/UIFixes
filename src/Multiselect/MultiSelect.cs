@@ -22,7 +22,9 @@ public class MultiSelect
 
     public static MultiSelectItemContextTaskSerializer LoadUnloadSerializer { get; private set; }
 
-    public static MultiSelectItemContextTaskSerializer TaskSerializer { get; private set; }
+    private static readonly SelectionOwner<MultiSelectItemContextTaskSerializer> Selection = new(owner => owner != null);
+
+    public static MultiSelectItemContextTaskSerializer TaskSerializer => Selection.Current;
 
     public static bool Enabled
     {
@@ -70,7 +72,9 @@ public class MultiSelect
     {
         if (TaskSerializer != null)
         {
-            TaskSerializer.Cancel();
+            var owner = TaskSerializer;
+            Selection.Release(owner);
+            owner.Cancel();
         }
 
         // The LoadUnloadSerializer can keep going, it's different for reasons
@@ -232,15 +236,10 @@ public class MultiSelect
 
     public static MultiSelectItemContextTaskSerializer CreateTaskSerializer(GameObject gameObject)
     {
-        // I never null this out, but for once Unity's weird behavior of overriding == null is useful
-        if (TaskSerializer != null)
-        {
-            Plugin.Instance.Logger.LogError("Multiple multi-select task serializers active!");
-        }
-
-        TaskSerializer = TaskSerializerBase.Attach<MultiSelectItemContextTaskSerializer>(gameObject);
-        return TaskSerializer;
+        return Selection.TryCreate(() => TaskSerializerBase.Attach<MultiSelectItemContextTaskSerializer>(gameObject));
     }
+
+    internal static bool ReleaseTaskSerializer(MultiSelectItemContextTaskSerializer owner) => Selection.Release(owner);
 
     private static MultiSelectItemContextTaskSerializer CreateLoadUnloadSerializer(GameObject gameObject)
     {
@@ -287,11 +286,10 @@ public class MultiSelect
     {
         static int GridOrder(LocationInGrid loc) => 100 * loc.y + loc.x;
 
-        var firstParent = first?.ItemAddress?.Container?.ParentItem;
         var result = SelectedItems.Keys
             .Where(ic => first == null || ic.Item != first.Item)
             .OrderByDescending(ic => ic.ItemAddress is GridItemAddress)
-            .ThenByDescending(ic => firstParent != null && firstParent == ic.ItemAddress?.Container?.ParentItem)
+            .ThenByDescending(ic => first != null && first.ItemAddress.Container.ParentItem == ic.ItemAddress.Container.ParentItem)
             .ThenBy(ic => ic.ItemAddress is GridItemAddress selectedGridAddress ? GridOrder(MultiGrid.GetGridLocation(selectedGridAddress)) : 0);
 
         if (first != null && prepend)
@@ -516,6 +514,11 @@ public class MultiSelect
         if (!allOrNothing || InteractionCount(interaction, itemUiContext) == Count)
         {
             var taskSerializer = CreateTaskSerializer(itemUiContext.gameObject);
+            if (taskSerializer == null)
+            {
+                return;
+            }
+
             taskSerializer.Initialize(
                 SortedItemContexts().Where(ic => InteractionAvailable(ic, interaction, itemUiContext)),
                 ic => action(ic).AsManaged());
@@ -551,6 +554,11 @@ public class MultiSelect
         if (!allOrNothing || InteractionCount(EItemInfoButton.Unpack, itemUiContext) == Count)
         {
             var taskSerializer = CreateTaskSerializer(itemUiContext.gameObject);
+            if (taskSerializer == null)
+            {
+                return;
+            }
+
             taskSerializer.Initialize(
                 SortedItemContexts().Where(ic => InteractionAvailable(ic, EItemInfoButton.Unpack, itemUiContext)),
                 itemContext =>
@@ -571,6 +579,11 @@ public class MultiSelect
         EItemInfoButton action = allPinned ? EItemInfoButton.SetUnPin : EItemInfoButton.SetPin;
 
         var taskSerializer = CreateTaskSerializer(itemUiContext.gameObject);
+        if (taskSerializer == null)
+        {
+            return;
+        }
+
         taskSerializer.Initialize(
             SortedItemContexts().Where(ic => InteractionAvailable(ic, action, itemUiContext)),
             itemContext => itemUiContext.SetPinLockState(itemContext.Item, state).AsManaged());
@@ -586,6 +599,11 @@ public class MultiSelect
         EItemInfoButton action = allLocked ? EItemInfoButton.SetUnLock : EItemInfoButton.SetLock;
 
         var taskSerializer = CreateTaskSerializer(itemUiContext.gameObject);
+        if (taskSerializer == null)
+        {
+            return;
+        }
+
         taskSerializer.Initialize(
             SortedItemContexts().Where(ic => InteractionAvailable(ic, action, itemUiContext)),
             itemContext => itemUiContext.SetPinLockState(itemContext.Item, state));

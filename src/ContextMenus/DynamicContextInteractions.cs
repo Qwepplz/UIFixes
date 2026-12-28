@@ -4,9 +4,6 @@ using Il2CppInterop.Runtime.Injection;
 
 namespace UIFixes;
 
-// Concrete ContextInteractions<EItemInfoButton> for dynamic-only menus/submenus.
-// Instantiating abstract ContextInteractions<EItemInfoButton> throws EntryPointNotFoundException on IsActive,
-// while vanilla EmptyContextInteractions hardcodes HasInteractions => false.
 internal sealed class DynamicContextInteractions : EmptyContextInteractions
 {
     public DynamicContextInteractions(IntPtr pointer) : base(pointer) { }

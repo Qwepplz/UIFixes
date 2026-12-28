@@ -156,7 +156,7 @@ public static class FleaPrevSearchPatches
                 return;
             }
 
-            History.Pop(); // remove current
+            History.Pop();
             _button.Interactable = History.Count >= 2;
 
             HistoryEntry previousEntry = History.Peek();
@@ -275,8 +275,6 @@ public static class FleaPrevSearchPatches
             newRule.SortType = filterRule.SortType;
             newRule.SortDirection = filterRule.SortDirection;
 
-            // Can't set handbookId yet - it limits the result set and that in turn limits what categories even display.
-            // Clear any previous handbookId first so returning to an empty (root) handbookId resets properly.
             newRule.HandbookId = string.Empty;
             DelayedHandbookId = filterRule.HandbookId ?? string.Empty;
 
