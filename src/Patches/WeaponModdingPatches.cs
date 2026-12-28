@@ -711,6 +711,17 @@ public static class WeaponModdingPatches
                     });
                 }
             }
+            else if (__result.Key == EModLockedState.RaidLock &&
+                !slot.Locked &&
+                (slot.ContainedItem is ArmorPlate || slot is ArmorSlot) &&
+                CanModify(slot, __instance._itemController as InventoryController, out _))
+            {
+                __result = new(EModLockedState.Unlocked, new()
+                {
+                    Error = string.Empty,
+                    ItemName = slot.ContainedItem != null ? slot.ContainedItem.Name.Localized() : __result.Value.ItemName
+                });
+            }
         }
     }
 
@@ -1024,7 +1035,7 @@ public static class WeaponModdingPatches
             // If the slot is not a required slot, allow it (item is null here, checking the empty destination slot)
             return !slot.Required || CanModify(weapon, inventoryController, out error);
         }
-        else if (item is ArmorPlate && rootItem is Armor or Vest)
+        else if ((item is ArmorPlate || slot is ArmorSlot) && rootItem is Armor or Vest)
         {
             if (!Plugin.InRaid())
             {
@@ -1033,7 +1044,7 @@ public static class WeaponModdingPatches
 
             if (inventoryController != null && inventoryController.ID == rootItem.Owner.ID && inventoryController.IsItemEquipped(rootItem))
             {
-                return Settings.ModifyEquippedPlates.Value;
+                return Settings.ModifyEquippedPlates?.Value == true;
             }
         }
 
