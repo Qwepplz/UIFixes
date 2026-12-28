@@ -14,8 +14,11 @@ namespace UIFixes;
 
 public class MultiSelect
 {
+    private const string DragCountObjectName = "MultiSelectText";
+
     private static GameObject SelectedMarkTemplate = null;
     private static GameObject SelectedBackgroundTemplate = null;
+    private static TextMeshProUGUI DragCountText = null;
 
     private static readonly Dictionary<DragItemContext, GridItemView> SelectedItems = [];
     private static readonly Dictionary<DragItemContext, GridItemView> SecondaryItems = [];
@@ -88,6 +91,8 @@ public class MultiSelect
         {
             Deselect(itemContext);
         }
+
+        ClearDragCount();
     }
 
     public static void Select(GridItemView itemView, bool secondary = false)
@@ -305,25 +310,115 @@ public class MultiSelect
         return result;
     }
 
+    internal static bool ShouldShowDragCount(bool multiSelectActive, int selectedCount)
+    {
+        return multiSelectActive && selectedCount > 1;
+    }
+
     public static void ShowDragCount(DraggedItemView draggedItemView)
     {
-        if (draggedItemView != null && Count > 1)
+        if (draggedItemView == null)
         {
-            GameObject textOverlay = new("MultiSelectText", new[] { Il2CppType.Of<RectTransform>(), Il2CppType.Of<TextMeshProUGUI>() });
-            textOverlay.transform.SetParent(draggedItemView.transform, false);
-            textOverlay.transform.SetAsLastSibling();
-            textOverlay.SetActive(true);
-
-            RectTransform overlayRect = textOverlay.GetComponent<RectTransform>();
-            overlayRect.anchorMin = Vector2.zero;
-            overlayRect.anchorMax = Vector2.one;
-            overlayRect.anchoredPosition = new Vector2(0.5f, 0.5f);
-
-            TextMeshProUGUI text = textOverlay.GetComponent<TextMeshProUGUI>();
-            text.text = MultiSelect.Count.ToString();
-            text.fontSize = 36;
-            text.alignment = TextAlignmentOptions.Baseline;
+            return;
         }
+
+        if (!ShouldShowDragCount(Active, Count))
+        {
+            ClearDragCount(draggedItemView);
+            return;
+        }
+
+        if (DragCountText != null && DragCountText.transform.parent != draggedItemView.transform)
+        {
+            HideDragCountText(DragCountText);
+            DragCountText = null;
+        }
+
+        TextMeshProUGUI text = FindOrCreateDragCountText(draggedItemView);
+        Transform overlayTransform = text.transform;
+        overlayTransform.SetAsLastSibling();
+
+        RectTransform overlayRect = text.rectTransform;
+        overlayRect.anchorMin = Vector2.zero;
+        overlayRect.anchorMax = Vector2.one;
+        overlayRect.offsetMin = Vector2.zero;
+        overlayRect.offsetMax = Vector2.zero;
+        overlayRect.localScale = Vector3.one;
+        overlayRect.localRotation = Quaternion.identity;
+
+        text.text = Count.ToString();
+        text.fontSize = 36;
+        text.alignment = TextAlignmentOptions.Center;
+        text.raycastTarget = false;
+        text.textWrappingMode = TextWrappingModes.NoWrap;
+        text.overflowMode = TextOverflowModes.Overflow;
+        text.gameObject.SetActive(true);
+
+        DragCountText = text;
+    }
+
+    public static void ClearDragCount(DraggedItemView draggedItemView = null)
+    {
+        if (DragCountText != null)
+        {
+            HideDragCountText(DragCountText);
+            DragCountText = null;
+        }
+
+        if (draggedItemView != null)
+        {
+            TextMeshProUGUI overlayText = FindDragCountText(draggedItemView.transform);
+            if (overlayText != null)
+            {
+                HideDragCountText(overlayText);
+            }
+        }
+    }
+
+    private static TextMeshProUGUI FindOrCreateDragCountText(DraggedItemView draggedItemView)
+    {
+        Transform parent = draggedItemView.transform;
+        TextMeshProUGUI existing = FindDragCountText(parent);
+        if (existing != null)
+        {
+            return existing;
+        }
+
+        GameObject textOverlay = new(DragCountObjectName, new[] { Il2CppType.Of<RectTransform>(), Il2CppType.Of<TextMeshProUGUI>() });
+        textOverlay.transform.SetParent(parent, false);
+        return textOverlay.GetComponent<TextMeshProUGUI>();
+    }
+
+    private static TextMeshProUGUI FindDragCountText(Transform parent)
+    {
+        TextMeshProUGUI existing = null;
+
+        for (int i = parent.childCount - 1; i >= 0; i--)
+        {
+            Transform child = parent.GetChild(i);
+            if (child.name != DragCountObjectName)
+            {
+                continue;
+            }
+
+            if (existing == null && child.TryGetComponent<TextMeshProUGUI>(out TextMeshProUGUI text))
+            {
+                existing = text;
+            }
+            else
+            {
+                child.gameObject.SetActive(false);
+                UnityEngine.Object.Destroy(child.gameObject);
+            }
+        }
+
+        return existing;
+    }
+
+    private static void HideDragCountText(TextMeshProUGUI text)
+    {
+        text.text = string.Empty;
+        text.gameObject.SetActive(false);
     }
 
     public static bool AreSameTemplate()
