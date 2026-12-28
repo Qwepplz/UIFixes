@@ -62,6 +62,7 @@ public static class MultiSelectPatches
         new HandleItemViewKillPatch().Enable();
         new BeginDragPatch().Enable();
         new EndDragPatch().Enable();
+        new DraggedItemViewKillPatch().Enable();
         new DeselectOnLockPatch().Enable();
         new SelectAllPatch().Enable();
 
@@ -647,10 +648,7 @@ public static class MultiSelectPatches
             }
 
             GridDropErrorLogged = false;
-            if (MultiSelect.Active)
-            {
-                MultiSelect.ShowDragCount(__instance.DraggedItemView);
-            }
+            MultiSelect.ShowDragCount(__instance.DraggedItemView);
         }
     }
 
@@ -662,18 +660,34 @@ public static class MultiSelectPatches
         }
 
         [PatchPrefix]
-        public static void Prefix(ItemView __instance, out nint __state)
+        public static void Prefix(ItemView __instance, out (nint Context, DraggedItemView View) __state)
         {
-            __state = DragContext(__instance);
+            __state = (DragContext(__instance), __instance.DraggedItemView);
         }
 
         [PatchPostfix]
-        public static void Postfix(PointerEventData eventData, nint __state, bool __runOriginal)
+        public static void Postfix(ItemView __instance, PointerEventData eventData, (nint Context, DraggedItemView View) __state, bool __runOriginal)
         {
-            if (__runOriginal && CurrentDrop.EndDrag(eventData.button == PointerEventData.InputButton.Left, __state))
+            if (__runOriginal && CurrentDrop.EndDrag(eventData.button == PointerEventData.InputButton.Left, __state.Context))
             {
                 HidePreviews();
+                MultiSelect.ClearDragCount(__state.View != null ? __state.View : __instance.DraggedItemView);
             }
+        }
+    }
+
+    public class DraggedItemViewKillPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod()
+        {
+            return AccessTools.Method(typeof(DraggedItemView), nameof(DraggedItemView.Kill));
+        }
+
+        [PatchPostfix]
+        public static void Postfix(DraggedItemView __instance)
+        {
+            HidePreviews();
+            MultiSelect.ClearDragCount(__instance);
         }
     }
 
